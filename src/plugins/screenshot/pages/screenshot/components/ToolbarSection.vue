@@ -1,78 +1,159 @@
 <template>
   <div ref="toolbarContainerRef" class="toolbar-container">
-    <!-- 第一个面板：工具选择 + 操作按钮 -->
-    <div class="toolbar-panel first-panel">
-      <!-- 工具选择区域 -->
+    <div
+      class="toolbar-panel first-panel"
+      role="toolbar"
+      :aria-label="t('screenshot.commands')"
+    >
       <div class="tool-section">
-        <template v-for="tool in tools" :key="tool.type">
-          <button
-            @click="onToolSelect(tool.type)"
-            :class="['tool-btn', { active: currentTool === tool.type }]"
-            :title="tool.title"
-            :aria-pressed="currentTool === tool.type"
-          >
-            <component :is="tool.icon" width="18" height="18" />
-          </button>
-        </template>
+        <button
+          class="tool-btn"
+          :class="{ active: currentTool === ToolType.Select }"
+          :aria-pressed="currentTool === ToolType.Select"
+          :title="t('screenshot.select')"
+          @click="onToolSelect(ToolType.Select)"
+        >
+          <MoveOne width="18" height="18" />
+        </button>
+        <button
+          v-for="tool in annotationTools"
+          :key="tool.type"
+          class="tool-btn"
+          :class="{ active: currentTool === tool.type }"
+          :aria-pressed="currentTool === tool.type"
+          :title="tool.hint ? `${tool.title}\n${tool.hint}` : tool.title"
+          :aria-label="tool.title"
+          :aria-description="tool.hint"
+          :disabled="busy"
+          @click="onToolSelect(tool.type)"
+        >
+          <component :is="tool.icon" width="18" height="18" />
+        </button>
       </div>
-
-      <!-- 分隔线 -->
       <div class="toolbar-divider"></div>
-
-      <!-- 操作按钮区域 -->
+      <div class="tool-section">
+        <button
+          class="tool-btn"
+          :disabled="busy"
+          :title="t('screenshot.ocr')"
+          @click="onToolSelect(ToolType.Ocr)"
+        >
+          <TextRecognition width="18" height="18" />
+        </button>
+        <button
+          class="tool-btn"
+          :class="{ active: showTranslateEngine }"
+          :aria-pressed="showTranslateEngine"
+          :disabled="busy"
+          :title="t('screenshot.translate')"
+          @click="onToolSelect(ToolType.Translate)"
+        >
+          <Translate width="18" height="18" />
+        </button>
+        <button
+          class="tool-btn"
+          :disabled="busy"
+          :title="t('screenshot.pin')"
+          @click="onToolSelect(ToolType.Pin)"
+        >
+          <Pushpin width="18" height="18" />
+        </button>
+      </div>
+      <div class="toolbar-divider"></div>
       <div class="action-section">
         <button
-          @click="onUndo"
+          class="action-btn"
           :disabled="!canUndo"
-          class="action-btn undo"
-          :title="t('screenshot.undo')"
+          :title="t('screenshot.undo') + ' (' + modifier + '+Z)'"
+          @click="onUndo"
         >
-          <return width="18" height="18" />
+          <Return width="18" height="18" />
         </button>
-
         <button
-          @click="onRedo"
+          class="action-btn"
           :disabled="!canRedo"
-          class="action-btn redo"
-          :title="t('screenshot.redo')"
+          :title="t('screenshot.redo') + ' (' + modifier + '+Shift+Z)'"
+          @click="onRedo"
         >
-          <go-on width="18" height="18" />
+          <GoOn width="18" height="18" />
         </button>
-
         <button
+          v-if="canDelete"
+          class="action-btn"
+          :title="t('screenshot.delete') + ' (Del)'"
           @click="onDelete"
-          :disabled="!canDelete"
-          class="action-btn delete"
-          :title="t('screenshot.delete')"
         >
-          <delete-four width="18" height="18" />
+          <DeleteFour width="18" height="18" />
         </button>
-
+      </div>
+      <div class="toolbar-divider"></div>
+      <div class="action-section">
         <button
+          class="action-btn"
+          :disabled="busy"
+          :title="t('screenshot.saveOriginal') + ' (' + modifier + '+S)'"
+          @click="emit('save', false)"
+        >
+          <Download width="18" height="18" />
+        </button>
+        <button
+          class="action-btn"
+          :disabled="busy"
+          :title="t('screenshot.copyOriginal') + ' (Enter)'"
+          @click="emit('confirm', false)"
+        >
+          <Copy width="18" height="18" />
+        </button>
+        <button
+          class="action-btn"
+          aria-haspopup="menu"
+          :aria-expanded="menu"
+          :disabled="busy"
+          :title="t('screenshot.output')"
+          @click="openMenu($event)"
+          @keydown.down.prevent="openMenu($event)"
+        >
+          <ChevronDown width="15" height="15" />
+        </button>
+        <button
+          class="action-btn"
+          :title="t('screenshot.cancel') + ' (Esc)'"
           @click="onCancel"
-          class="action-btn cancel"
-          :title="t('screenshot.cancel')"
         >
-          <close width="18" height="18" />
-        </button>
-
-        <button
-          @click="onSave"
-          class="action-btn save"
-          :title="t('screenshot.save')"
-        >
-          <download width="18" height="18" />
-        </button>
-
-        <button
-          @click="onConfirm"
-          class="action-btn confirm"
-          :title="t('screenshot.confirm')"
-        >
-          <check width="18" height="18" />
+          <Close width="18" height="18" />
         </button>
       </div>
     </div>
+    <ContextMenuSurface
+      v-if="menu"
+      ref="menuSurface"
+      :style="menuPosition"
+      @keydown="onMenuKey"
+      @focusout="onMenuFocusOut"
+    >
+      <ContextMenuItem @click="output('copy', false)">
+        <Copy />
+        <span>{{ t('screenshot.copyOriginal') }}</span>
+      </ContextMenuItem>
+      <ContextMenuItem @click="output('save', false)">
+        <Download />
+        <span>{{ t('screenshot.saveOriginal') }}</span>
+      </ContextMenuItem>
+      <ContextMenuItem
+        :disabled="!canExportTranslation"
+        @click="output('copy', true)"
+      >
+        <Copy />
+        <span>{{ t('screenshot.copyTranslation') }}</span>
+      </ContextMenuItem>
+      <ContextMenuItem
+        :disabled="!canExportTranslation"
+        @click="output('save', true)"
+      >
+        <Download />
+        <span>{{ t('screenshot.saveTranslation') }}</span>
+      </ContextMenuItem>
+    </ContextMenuSurface>
 
     <!-- 第二个面板：样式设置区域 -->
     <div v-if="showStyleSettings" class="toolbar-panel second-panel">
@@ -154,19 +235,23 @@
               :key="color"
               @click="selectColor(color)"
               :class="['color-btn', { active: currentColor === color }]"
-              :style="{ backgroundColor: color }"
               :title="color"
               :aria-pressed="currentColor === color"
-            ></button>
+            >
+              <span
+                class="color-swatch"
+                :style="{ backgroundColor: color }"
+              ></span>
+            </button>
 
-            <div class="custom-color-wrapper">
-              <button
-                class="color-btn custom-color-btn"
-                :class="{ active: !presetColors.includes(currentColor) }"
-                :title="t('screenshot.customColor')"
-              >
+            <label
+              class="color-btn custom-color-wrapper"
+              :class="{ active: !presetColors.includes(currentColor) }"
+              :title="t('screenshot.customColor')"
+            >
+              <span class="color-swatch custom-color-swatch" aria-hidden="true">
                 <Platte width="13" height="13" />
-              </button>
+              </span>
               <input
                 type="color"
                 @change="onCustomColorChange"
@@ -175,7 +260,7 @@
                 :title="t('screenshot.customColor')"
                 :aria-label="t('screenshot.customColor')"
               />
-            </div>
+            </label>
           </div>
         </div>
 
@@ -199,7 +284,6 @@
               </span>
             </button>
           </div>
-          <span class="style-value">{{ currentTextSize }} px</span>
         </div>
 
         <!-- 马赛克大小设置 -->
@@ -226,32 +310,57 @@
           <span class="style-value">{{ currentMosaicSize * 3 }} px</span>
         </div>
 
-        <!-- 翻译引擎选择 -->
-        <div v-if="showTranslateEngine" class="style-group">
-          <span class="style-label">{{ t('screenshot.engine') }}</span>
-          <div class="translate-engine-selector">
-            <button
-              v-for="engine in translateEngines"
-              :key="engine.value"
-              @click="selectTranslateEngine(engine.value)"
-              :class="[
-                'engine-btn',
-                { active: currentTranslateEngine === engine.value }
-              ]"
-              :title="engine.label"
-              :aria-pressed="currentTranslateEngine === engine.value"
-            >
-              {{ engine.short }}
-            </button>
-          </div>
+        <div v-if="showMosaicSize" class="style-group">
+          <button
+            v-for="mode in maskModes"
+            :key="mode"
+            class="engine-btn label-btn"
+            :class="{ active: currentMosaicMode === mode }"
+            :aria-pressed="currentMosaicMode === mode"
+            @click="emit('mosaic-mode-change', mode)"
+          >
+            {{ t('screenshot.' + mode) }}
+          </button>
         </div>
+        <template v-if="showTranslateEngine">
+          <label class="style-group">
+            <span class="style-label">{{ t('screenshot.engine') }}</span>
+            <select :value="currentTranslateEngine" @change="changeEngine">
+              <option
+                v-for="engine in translateEngines"
+                :key="engine.value"
+                :value="engine.value"
+              >
+                {{ engine.label }} · {{ t('screenshot.' + engine.location) }}
+              </option>
+            </select>
+          </label>
+          <label class="style-group">
+            <span class="style-label">{{ t('screenshot.target') }}</span>
+            <select :value="targetPreference" @change="changeTarget">
+              <option v-for="target in targets" :key="target" :value="target">
+                {{
+                  t('screenshot.' + (target === 'auto' ? 'autoTarget' : target))
+                }}
+              </option>
+            </select>
+          </label>
+          <button
+            class="engine-btn label-btn"
+            :disabled="translationLoading"
+            @click="emit('translate')"
+          >
+            {{ t('screenshot.translate') }}
+          </button>
+        </template>
       </div>
     </div>
+    <slot></slot>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue';
 import { ToolType } from '../core/types';
 import MoveOne from '~icons/lucide/mouse-pointer-2';
 import RectangleOne from '~icons/lucide/rectangle-horizontal';
@@ -259,13 +368,18 @@ import Round from '~icons/lucide/circle';
 import Minus from '~icons/lucide/minus';
 import ArrowRightUp from '~icons/lucide/arrow-up-right';
 import Write from '~icons/lucide/pencil';
-import Mosaic from '~icons/lucide/grid-3x3';
+import Mosaic from '~icons/app/screenshot-mosaic';
 import FontSize from '~icons/lucide/type';
 import Return from '~icons/lucide/undo-2';
 import GoOn from '~icons/lucide/redo-2';
 import DeleteFour from '~icons/lucide/trash-2';
 import Download from '~icons/lucide/download';
-import Check from '~icons/lucide/check';
+import Copy from '~icons/lucide/copy';
+import ChevronDown from '~icons/lucide/chevron-down';
+import ContextMenuSurface from '@/components/UI/ContextMenuSurface.vue';
+import ContextMenuItem from '@/components/UI/ContextMenuItem.vue';
+import { captureMessages } from './messages';
+import type { ScreenshotTranslationTarget } from '../../../utils/translationLanguages';
 import Close from '~icons/lucide/x';
 import Platte from '~icons/lucide/palette';
 import Pushpin from '~icons/lucide/pin';
@@ -276,10 +390,25 @@ import ListNumbers from '~icons/lucide/list-ordered';
 const toolbarContainerRef = ref<HTMLElement | null>(null);
 
 import { useI18n } from 'vue-i18n';
-const { t } = useI18n();
+const { t } = useI18n({
+  useScope: 'local',
+  messages: captureMessages,
+  missingWarn: false,
+  fallbackWarn: false
+});
+const modifier = navigator.platform.toLowerCase().includes('mac')
+  ? '⌘'
+  : 'Ctrl';
+const targets = ['auto', 'zh', 'en', 'ja', 'ko'] as const;
+const maskModes = ['pixelate', 'solid'] as const;
 
 interface Props {
   currentTool: ToolType;
+  busy: boolean;
+  currentMosaicMode: 'solid' | 'pixelate';
+  canExportTranslation: boolean;
+  translationLoading: boolean;
+  targetPreference: ScreenshotTranslationTarget;
   currentColor: string;
   currentLineWidth: number;
   currentOpacity: number;
@@ -307,8 +436,10 @@ interface Emits {
   (e: 'undo'): void;
   (e: 'redo'): void;
   (e: 'delete'): void;
-  (e: 'save'): void;
-  (e: 'confirm'): void;
+  (e: 'save' | 'confirm', translated: boolean): void;
+  (e: 'mosaic-mode-change', mode: 'pixelate' | 'solid'): void;
+  (e: 'target-change', target: ScreenshotTranslationTarget): void;
+  (e: 'translate'): void;
   (e: 'cancel'): void;
 }
 
@@ -319,49 +450,87 @@ const props = withDefaults(defineProps<Props>(), {
 const emit = defineEmits<Emits>();
 
 // 工具配置
-const tools = computed(() => [
-  { type: ToolType.Select, icon: MoveOne, title: t('screenshot.select') },
+const annotationTools = computed(() => [
   {
     type: ToolType.Rectangle,
     icon: RectangleOne,
-    title: t('screenshot.rectangle')
+    title: t('screenshot.rectangle'),
+    hint: t('screenshot.squareHint')
   },
-  { type: ToolType.Ellipse, icon: Round, title: t('screenshot.ellipse') },
-  { type: ToolType.Line, icon: Minus, title: t('screenshot.line') },
-  { type: ToolType.Arrow, icon: ArrowRightUp, title: t('screenshot.arrow') },
+  {
+    type: ToolType.Ellipse,
+    icon: Round,
+    title: t('screenshot.ellipse'),
+    hint: t('screenshot.circleHint')
+  },
+  {
+    type: ToolType.Line,
+    icon: Minus,
+    title: t('screenshot.line'),
+    hint: t('screenshot.angleHint')
+  },
+  {
+    type: ToolType.Arrow,
+    icon: ArrowRightUp,
+    title: t('screenshot.arrow'),
+    hint: t('screenshot.angleHint')
+  },
   { type: ToolType.Pen, icon: Write, title: t('screenshot.pen') },
-  { type: ToolType.Mosaic, icon: Mosaic, title: t('screenshot.mosaic') },
-  { type: ToolType.Text, icon: FontSize, title: t('screenshot.text') },
-  { type: ToolType.Marker, icon: ListNumbers, title: t('screenshot.marker') },
+  {
+    type: ToolType.Mosaic,
+    icon: Mosaic,
+    title: t('screenshot.mosaic'),
+    hint: t('screenshot.maskHint')
+  },
+  {
+    type: ToolType.Text,
+    icon: FontSize,
+    title: t('screenshot.text'),
+    hint: t('screenshot.textHint')
+  },
+  {
+    type: ToolType.Marker,
+    icon: ListNumbers,
+    title: t('screenshot.marker'),
+    hint: t('screenshot.markerHint')
+  },
   {
     type: ToolType.ColorPicker,
     icon: Platte,
-    title: t('screenshot.colorPicker')
-  },
-  { type: ToolType.Ocr, icon: TextRecognition, title: t('screenshot.ocr') },
-  {
-    type: ToolType.Translate,
-    icon: Translate,
-    title: t('screenshot.translate')
-  },
-  { type: ToolType.Pin, icon: Pushpin, title: t('screenshot.pin') }
-]);
-
-// 翻译引擎配置
-const translateEngines = computed(() => [
-  { value: 'google' as const, label: 'Google', short: 'G' },
-  { value: 'bing' as const, label: t('translate.bingTranslate'), short: 'B' },
-  {
-    value: 'offline' as const,
-    label: t('translate.offlineTranslate'),
-    short: t('translate.offlineMark')
-  },
-  {
-    value: 'local-ai' as const,
-    label: t('translate.localAiTranslate'),
-    short: 'AI'
+    title: t('screenshot.colorPicker'),
+    hint: t('screenshot.pickerHint')
   }
 ]);
+
+const translateEngines = computed(
+  () =>
+    [
+      { value: 'google', label: 'Google', location: 'online' },
+      { value: 'bing', label: 'Bing', location: 'online' },
+      {
+        value: 'offline',
+        label: t('translate.offlineTranslate'),
+        location: 'local'
+      },
+      {
+        value: 'local-ai',
+        label: t('translate.localAiTranslate'),
+        location: 'local'
+      }
+    ] as const
+);
+const changeEngine = (event: Event) => {
+  const engine = translateEngines.value.find(
+    (option) => option.value === (event.target as HTMLSelectElement).value
+  );
+  if (engine) emit('translate-engine-change', engine.value);
+};
+const changeTarget = (event: Event) => {
+  const target = targets.find(
+    (value) => value === (event.target as HTMLSelectElement).value
+  );
+  if (target) emit('target-change', target);
+};
 
 // 样式配置
 const lineWidths = [2, 3, 5, 8];
@@ -382,7 +551,7 @@ const mosaicSizes = [8, 12, 16, 20];
 // 是否显示样式设置
 const showStyleSettings = computed(
   () =>
-    ![ToolType.ColorPicker, ToolType.Ocr, ToolType.Pin].includes(
+    ![ToolType.Ocr, ToolType.Pin, ToolType.ColorPicker].includes(
       props.currentTool
     )
 );
@@ -457,16 +626,7 @@ const onSelectionCornerRadiusChange = (event: Event) => {
 const onUndo = () => emit('undo');
 const onRedo = () => emit('redo');
 const onDelete = () => emit('delete');
-const onSave = () => emit('save');
-const onConfirm = () => emit('confirm');
 const onCancel = () => emit('cancel');
-
-// 翻译引擎选择处理
-const selectTranslateEngine = (
-  engine: 'google' | 'bing' | 'offline' | 'local-ai'
-) => {
-  emit('translate-engine-change', engine);
-};
 
 const selectColor = (color: string) => {
   onColorChange(color);
@@ -489,95 +649,209 @@ const getToolbarSize = () => {
   };
 };
 
-watch(
-  () => props.currentTool,
-  () => {
-    nextTick(() => {
-      window.dispatchEvent(
-        new CustomEvent('screenshot-toolbar-resize', {
-          detail: getToolbarSize()
-        })
-      );
-    });
-  },
-  { immediate: true }
-);
+const menu = ref(false);
+const menuSurface = ref<InstanceType<typeof ContextMenuSurface>>();
+const menuPosition = ref({ left: '0px', top: '0px' });
+let trigger: HTMLElement | null = null;
+let observer: ResizeObserver | undefined;
 
-defineExpose({
-  getToolbarSize
+function closeMenu(restoreFocus = false) {
+  if (!menu.value) return false;
+  menu.value = false;
+  if (restoreFocus) trigger?.focus({ preventScroll: true });
+  return true;
+}
+async function openMenu(event: Event) {
+  if (menu.value) {
+    closeMenu(true);
+    return;
+  }
+  trigger = event.currentTarget as HTMLElement;
+  menu.value = true;
+  await nextTick();
+  const element = menuSurface.value?.element;
+  if (!element || !trigger) return;
+  const anchor = trigger.getBoundingClientRect();
+  const item = element.getBoundingClientRect();
+  const top =
+    anchor.bottom + item.height + 6 < window.innerHeight
+      ? anchor.bottom + 4
+      : anchor.top - item.height - 4;
+  menuPosition.value = {
+    left:
+      Math.max(6, Math.min(anchor.left, window.innerWidth - item.width - 6)) +
+      'px',
+    top: Math.max(6, Math.min(top, window.innerHeight - item.height - 6)) + 'px'
+  };
+  (
+    element.querySelector<HTMLElement>('.is-active') ||
+    element.querySelector<HTMLElement>('button:enabled')
+  )?.focus({ preventScroll: true });
+}
+function output(action: 'copy' | 'save', translated: boolean) {
+  closeMenu(true);
+  emit(action === 'copy' ? 'confirm' : 'save', translated);
+}
+function onOutsidePointer(event: PointerEvent) {
+  const target = event.target as Node;
+  if (
+    !trigger?.contains(target) &&
+    !menuSurface.value?.element?.contains(target)
+  )
+    closeMenu();
+}
+function onMenuFocusOut(event: FocusEvent) {
+  const next = event.relatedTarget as Node | null;
+  if (
+    next &&
+    !menuSurface.value?.element?.contains(next) &&
+    !trigger?.contains(next)
+  )
+    closeMenu();
+}
+function onMenuKey(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeMenu(true);
+    return;
+  }
+  const items = Array.from(
+    menuSurface.value?.element?.querySelectorAll<HTMLButtonElement>(
+      'button:enabled'
+    ) || []
+  );
+  const index = items.indexOf(document.activeElement as HTMLButtonElement);
+  if (
+    !items.length ||
+    !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
+  )
+    return;
+  event.preventDefault();
+  const nextIndex =
+    event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? items.length - 1
+        : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) %
+          items.length;
+  items[nextIndex].focus();
+}
+const closeOnResize = () => closeMenu();
+onMounted(() => {
+  document.addEventListener('pointerdown', onOutsidePointer, true);
+  window.addEventListener('resize', closeOnResize);
+  observer = new ResizeObserver(() =>
+    window.dispatchEvent(
+      new CustomEvent('screenshot-toolbar-resize', { detail: getToolbarSize() })
+    )
+  );
+  if (toolbarContainerRef.value) observer.observe(toolbarContainerRef.value);
 });
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onOutsidePointer, true);
+  window.removeEventListener('resize', closeOnResize);
+  observer?.disconnect();
+});
+defineExpose({ getToolbarSize, closeMenu });
 </script>
 
 <style scoped lang="scss">
 .toolbar-container {
-  @apply flex flex-col gap-2 items-start;
+  @apply flex flex-col items-start gap-1.5 font-ui text-ui-heading;
 
-  font-family: Inter, 'Segoe UI', Arial, sans-serif;
-  color: var(--search-heading-color);
+  --toolbar-active-bg: color-mix(
+    in srgb,
+    var(--workspace-nav-heading) 12%,
+    var(--settings-surface)
+  );
+  --toolbar-active-border: color-mix(
+    in srgb,
+    var(--workspace-nav-heading) 16%,
+    transparent
+  );
 
   .toolbar-panel {
-    @apply flex items-center;
+    @apply flex items-center border border-ui;
 
-    background: color-mix(in srgb, var(--search-card-bg) 98%, transparent);
-    backdrop-filter: blur(18px);
-    border: 1px solid var(--search-border-color);
-    box-shadow:
-      0 8px 22px rgb(16 24 40 / 16%),
-      0 2px 6px rgb(16 24 40 / 8%);
+    max-width: calc(100vw - 20px);
+    background: var(--settings-surface);
+    border-radius: var(--workspace-panel-radius);
+    box-shadow: var(--chat-shadow-overlay);
 
     &.first-panel {
-      @apply py-[7px] px-2.5 overflow-x-auto rounded-xl;
+      @apply flex-wrap gap-y-1 px-2 py-[5px];
 
       width: max-content;
-      max-width: calc(100vw - 20px);
     }
 
     &.second-panel {
-      @apply py-2 px-3 overflow-x-auto overflow-y-hidden min-h-[52px] rounded-xl;
+      @apply min-h-[44px] overflow-x-auto overflow-y-hidden px-2.5 py-1.5;
 
       width: fit-content;
-      min-width: auto;
-      max-width: calc(100vw - 20px);
-      background: color-mix(in srgb, var(--search-card-bg) 92%, transparent);
-      backdrop-filter: blur(22px);
-      border-color: var(--search-border-color);
-      box-shadow:
-        0 10px 24px rgb(16 24 40 / 14%),
-        0 2px 6px rgb(16 24 40 / 6%);
     }
   }
 
-  .tool-section {
-    @apply flex gap-0.5 items-center;
+  :deep(.context-menu-surface) {
+    z-index: 2;
+  }
 
-    .tool-btn {
-      @apply flex items-center justify-center w-[34px] h-[34px] cursor-pointer bg-transparent border-0 rounded-[7px];
+  select {
+    @apply h-ui-icon-control-sm rounded-ui border border-ui bg-ui-card-soft px-1.5 text-ui-caption text-ui-main;
 
-      color: var(--search-heading-color);
-      transition:
-        background-color 140ms ease,
-        box-shadow 140ms ease,
-        transform 140ms ease;
+    color-scheme: inherit;
+  }
 
-      &.active {
-        color: var(--search-heading-color);
-        background: var(--search-result-active);
-        box-shadow: inset 0 0 0 1px
-          color-mix(in srgb, var(--el-color-primary) 9%, transparent);
-      }
+  .tool-btn,
+  .action-btn,
+  .width-btn,
+  .size-btn,
+  .engine-btn {
+    @apply flex cursor-pointer items-center justify-center rounded-ui border-0 bg-transparent text-ui-main;
 
-      &:hover:not(.active) {
-        background: var(--search-result-hover);
-      }
+    transition:
+      background-color 120ms ease,
+      box-shadow 120ms ease;
 
-      &:active {
-        @apply scale-[0.94];
-      }
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
 
-      &:focus-visible {
-        outline: 2px solid var(--el-color-primary-light-3);
-        outline-offset: 1px;
-      }
+    &:enabled:hover:not(.active, [aria-expanded='true']) {
+      @apply bg-ui-hover;
+    }
+
+    &.active,
+    &[aria-expanded='true'] {
+      @apply text-ui-heading;
+
+      background: var(--toolbar-active-bg);
+      box-shadow: inset 0 0 0 1px var(--toolbar-active-border);
+    }
+
+    &:enabled:active {
+      background: var(--toolbar-active-bg);
+    }
+  }
+
+  button:focus-visible,
+  select:focus-visible,
+  .custom-color-wrapper:has(input:focus-visible) {
+    outline: 2px solid var(--el-color-primary);
+    outline-offset: 1px;
+  }
+
+  button:disabled {
+    @apply cursor-default opacity-40;
+  }
+
+  .tool-section,
+  .action-section {
+    @apply flex flex-wrap gap-0.5 items-center;
+
+    .tool-btn,
+    .action-btn {
+      @apply size-[34px];
     }
   }
 
@@ -588,10 +862,20 @@ defineExpose({
   }
 
   .style-section {
-    @apply flex gap-3 items-center;
+    @apply flex flex-wrap items-center gap-x-2 gap-y-1.5;
+
+    .width-btn,
+    .size-btn,
+    .engine-btn {
+      @apply size-ui-icon-control-sm;
+    }
+
+    .engine-btn.label-btn {
+      @apply w-auto whitespace-nowrap px-2 text-ui-caption font-medium;
+    }
 
     .style-group {
-      @apply flex gap-2 items-center;
+      @apply flex items-center gap-1.5;
 
       .line-width-selector,
       .text-size-selector,
@@ -600,156 +884,89 @@ defineExpose({
         @apply flex gap-[3px] items-center;
       }
 
-      .width-btn,
-      .size-btn,
-      .engine-btn {
-        @apply flex items-center justify-center w-7 h-7 cursor-pointer bg-transparent border-0 rounded-md;
-
-        color: var(--search-text-color);
-        transition:
-          background-color 140ms ease,
-          box-shadow 140ms ease;
-
-        &.active {
-          color: var(--search-result-accent);
-          background: var(--search-result-active);
-          box-shadow: inset 0 0 0 1px
-            color-mix(in srgb, var(--el-color-primary) 12%, transparent);
-        }
-
-        &:hover:not(.active) {
-          background: var(--search-result-hover);
-        }
-
-        &:focus-visible {
-          outline: 2px solid var(--el-color-primary-light-3);
-          outline-offset: 1px;
-        }
-
-        .line-preview {
-          @apply w-[17px] min-h-[2px] rounded-full;
-        }
-
-        .size-text {
-          @apply leading-none;
-
-          color: inherit;
-        }
-
-        .mosaic-preview {
-          @apply inline-block rounded-full;
-
-          background: color-mix(
-            in srgb,
-            var(--search-info-text-color) 58%,
-            transparent
-          );
-        }
+      .line-preview {
+        @apply w-[17px] min-h-[2px] rounded-full;
       }
 
-      .engine-btn {
-        @apply w-[30px] text-[11px] font-semibold;
+      .size-text {
+        @apply leading-none;
+
+        color: inherit;
+      }
+
+      .mosaic-preview {
+        @apply inline-block rounded-full;
+
+        background: color-mix(
+          in srgb,
+          var(--search-info-text-color) 58%,
+          transparent
+        );
       }
 
       .color-btn {
-        @apply w-[18px] h-[18px] p-0 cursor-pointer rounded-full;
-
-        border: 1px solid var(--search-border-color);
-        transition:
-          box-shadow 140ms ease,
-          transform 140ms ease;
-
-        &.active {
-          border-color: var(--search-card-bg);
-          box-shadow: 0 0 0 2px var(--el-color-primary-light-3);
-
-          @apply scale-[1.08];
-        }
+        @apply flex h-ui-icon-control-sm w-6 cursor-pointer items-center justify-center rounded-ui border-0 bg-transparent p-0;
 
         &:hover {
-          @apply scale-[1.12];
+          @apply bg-ui-hover;
         }
 
-        &:focus-visible {
-          outline: 2px solid var(--el-color-primary-light-3);
-          outline-offset: 2px;
+        &.active .color-swatch {
+          box-shadow:
+            0 0 0 2px var(--settings-surface),
+            0 0 0 3px var(--workspace-nav-heading);
         }
+      }
+
+      .color-swatch {
+        @apply size-4 rounded-full;
+
+        box-shadow: inset 0 0 0 1px var(--toolbar-active-border);
       }
 
       &.color-picker-group {
         .color-row {
-          @apply flex gap-[7px] items-center;
+          @apply flex items-center gap-px;
         }
-      }
-    }
-  }
-
-  .action-section {
-    @apply flex gap-0.5 items-center;
-
-    .action-btn {
-      @apply flex items-center justify-center w-[34px] h-[34px] cursor-pointer bg-transparent border-0 rounded-[7px];
-
-      color: var(--search-heading-color);
-      transition:
-        background-color 140ms ease,
-        color 140ms ease,
-        transform 140ms ease;
-
-      &:disabled {
-        color: var(--search-info-text-color);
-
-        @apply cursor-not-allowed opacity-40;
-      }
-
-      &:hover:not(:disabled) {
-        background: var(--search-result-hover);
-      }
-
-      &:active:not(:disabled) {
-        @apply scale-[0.94];
-      }
-
-      &:focus-visible {
-        outline: 2px solid var(--el-color-primary-light-3);
-        outline-offset: 1px;
       }
     }
   }
 
   .style-label {
-    @apply text-[11px] whitespace-nowrap;
+    @apply whitespace-nowrap text-ui-caption;
 
-    color: var(--search-info-text-color);
+    color: var(--settings-muted);
   }
 
   .style-value {
-    @apply min-w-[32px] text-xs text-right whitespace-nowrap;
-
-    color: var(--search-text-color);
+    @apply min-w-[32px] whitespace-nowrap text-right text-ui-caption tabular-nums text-ui-main;
   }
 
   .style-divider {
-    @apply w-px h-[22px];
+    @apply h-5 w-px;
 
     background: var(--search-border-color);
   }
 
   .opacity-slider {
-    @apply w-[72px] h-1 cursor-pointer rounded-full outline-none;
+    @apply h-ui-icon-control-sm w-[72px] cursor-pointer rounded-full bg-transparent outline-none;
 
     appearance: none;
-    background: linear-gradient(
-      to right,
-      var(--opacity-color) 0,
-      var(--opacity-color) var(--opacity-progress),
-      var(--search-border-color) var(--opacity-progress),
-      var(--search-border-color) 100%
-    );
+
+    &::-webkit-slider-runnable-track {
+      @apply h-1 rounded-full;
+
+      background: linear-gradient(
+        to right,
+        var(--opacity-color) var(--opacity-progress),
+        var(--search-border-color) var(--opacity-progress)
+      );
+    }
 
     &::-webkit-slider-thumb {
       @apply w-[13px] h-[13px] cursor-pointer rounded-full;
 
+      margin-top: -4.5px;
       appearance: none;
       background: var(--opacity-color);
       border: 2px solid var(--search-card-bg);
@@ -757,7 +974,9 @@ defineExpose({
     }
 
     &::-moz-range-track {
-      @apply h-1 bg-transparent rounded-full;
+      @apply h-1 rounded-full;
+
+      background: var(--search-border-color);
     }
 
     &::-moz-range-progress {
@@ -788,7 +1007,7 @@ defineExpose({
     }
   }
 
-  .custom-color-btn {
+  .custom-color-swatch {
     @apply relative flex items-center justify-center pointer-events-none;
 
     color: var(--search-text-color);

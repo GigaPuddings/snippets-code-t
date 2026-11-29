@@ -1,15 +1,17 @@
 use base64::{engine::general_purpose, Engine as _};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::mpsc;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::Manager;
 
 use std::os::windows::process::CommandExt;
@@ -26,14 +28,14 @@ pub struct OcrTextBlock {
     #[serde(rename = "lineHeight")]
     line_height: f64,
     angle: f64,
-    confidence: f64,
+    confidence: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct OcrRecognizeResult {
     pub full_text: String,
     pub text: String,
-    pub confidence: f64,
+    pub confidence: Option<f64>,
     pub blocks: Vec<OcrTextBlock>,
     pub engine: String,
     pub language: String,
@@ -141,178 +143,241 @@ fn parse_language_hint(language: Option<String>) -> Result<Option<OcrLanguage>, 
     OcrLanguage::from_label(&normalized).map(Some)
 }
 
-struct TempImageGuard {
-    path: PathBuf,
-    width: u32,
-    height: u32,
+// One active recognition per window. A retry supersedes its predecessor, and
+// closing the window signals every running sidecar before its temp PNG is removed.
+struct ActiveOcrRequest {
+    id: Option<String>,
+    cancelled: Arc<AtomicBool>,
+}
+static OCR_RUNS: LazyLock<Mutex<HashMap<String, ActiveOcrRequest>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static OCR_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+struct OcrRun {
+    owner: String,
+    cancelled: Arc<AtomicBool>,
+    deadline: Instant,
 }
 
-impl TempImageGuard {
-    fn new(bytes: &[u8]) -> Result<Self, String> {
-        let file_name = format!("snippets_ocr_{}.png", uuid::Uuid::new_v4());
-        let path = env::temp_dir().join(file_name);
-        let image =
-            image::load_from_memory(bytes).map_err(|e| format!("OCR 图片解析失败: {}", e))?;
-        let width = image.width();
-        let height = image.height();
-
-        image
-            .save_with_format(&path, image::ImageFormat::Png)
-            .map_err(|e| format!("OCR 临时 PNG 写入失败: {}", e))?;
-        Ok(Self {
-            path,
-            width,
-            height,
-        })
+impl OcrRun {
+    fn start(owner: String, id: Option<String>) -> Self {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut runs = OCR_RUNS.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(previous) = runs.insert(
+            owner.clone(),
+            ActiveOcrRequest {
+                id,
+                cancelled: cancelled.clone(),
+            },
+        ) {
+            previous.cancelled.store(true, Ordering::Release);
+        }
+        Self {
+            owner,
+            cancelled,
+            deadline: Instant::now() + Duration::from_secs(45),
+        }
     }
 
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-struct TempGeneratedImageGuard {
-    path: PathBuf,
-}
-
-impl TempGeneratedImageGuard {
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempGeneratedImageGuard {
-    fn drop(&mut self) {
-        if let Err(e) = fs::remove_file(&self.path) {
-            log::debug!("OCR 生成临时图片清理失败 {}: {}", self.path.display(), e);
+    fn check(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Acquire) {
+            Err("OCR_CANCELLED: 识别已取消".into())
+        } else if Instant::now() >= self.deadline {
+            Err("OCR_TIMEOUT: 文字识别超时，请缩小选区后重试".into())
+        } else {
+            Ok(())
         }
     }
 }
 
-pub fn append_ocr_diagnostic_log(
-    app_handle: tauri::AppHandle,
-    message: String,
-    data: Option<String>,
-) -> Result<(), String> {
-    crate::app_config::require_plugin_enabled(&app_handle, "screenshot")?;
-    let log_path = ocr_diagnostic_log_path(&app_handle);
-    write_ocr_diagnostic_log(&log_path, "frontend", &message, data.as_deref())
+impl Drop for OcrRun {
+    fn drop(&mut self) {
+        let mut runs = OCR_RUNS.lock().unwrap_or_else(|error| error.into_inner());
+        if runs
+            .get(&self.owner)
+            .is_some_and(|current| Arc::ptr_eq(&current.cancelled, &self.cancelled))
+        {
+            runs.remove(&self.owner);
+        }
+    }
+}
+
+pub fn cancel_for_window(owner: &str) {
+    let mut runs = OCR_RUNS.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(run) = runs.remove(owner) {
+        run.cancelled.store(true, Ordering::Release);
+    }
+}
+
+pub fn cancel_request(owner: &str, id: &str) {
+    let runs = OCR_RUNS.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(run) = runs.get(owner).filter(|run| run.id.as_deref() == Some(id)) {
+        run.cancelled.store(true, Ordering::Release);
+    }
+}
+
+struct TempImageGuard(PathBuf);
+
+impl TempImageGuard {
+    fn new(dir: &Path) -> Self {
+        Self(dir.join(format!("snippets_ocr_{}.png", uuid::Uuid::new_v4())))
+    }
+
+    fn from_input(dir: &Path, bytes: &[u8]) -> Result<Self, String> {
+        if image::guess_format(bytes).ok() == Some(image::ImageFormat::Png) {
+            image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png)
+                .into_dimensions()
+                .map_err(|error| format!("OCR PNG 解析失败: {}", error))?;
+            let guard = Self::new(dir);
+            fs::write(&guard.0, bytes)
+                .map_err(|error| format!("OCR 临时 PNG 写入失败: {}", error))?;
+            return Ok(guard);
+        }
+        let image = image::load_from_memory(bytes)
+            .map_err(|error| format!("OCR 图片解析失败: {}", error))?;
+        Self::save(dir, &image)
+    }
+
+    fn save(dir: &Path, image: &image::DynamicImage) -> Result<Self, String> {
+        let guard = Self::new(dir);
+        image
+            .save_with_format(&guard.0, image::ImageFormat::Png)
+            .map_err(|error| format!("OCR 临时 PNG 写入失败: {}", error))?;
+        Ok(guard)
+    }
 }
 
 impl Drop for TempImageGuard {
     fn drop(&mut self) {
-        if let Err(e) = fs::remove_file(&self.path) {
-            log::debug!("OCR 临时图片清理失败 {}: {}", self.path.display(), e);
+        if let Err(error) = fs::remove_file(&self.0) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("OCR 临时图片清理失败: {}", error);
+            }
+        }
+    }
+}
+
+fn ocr_temp_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_cache_dir()
+        .map(|root| root.join("screenshot-ocr"))
+        .map_err(|error| error.to_string())
+}
+
+fn is_generated_png(name: &str) -> bool {
+    let Some(stem) = name
+        .strip_prefix("snippets_ocr_")
+        .and_then(|v| v.strip_suffix(".png"))
+    else {
+        return false;
+    };
+    let id = stem.strip_prefix("rotate180_").unwrap_or(stem);
+    uuid::Uuid::parse_str(id)
+        .is_ok_and(|parsed| parsed.get_version_num() == 4 && parsed.to_string() == id)
+}
+
+fn remove_ocr_file(path: &Path) {
+    if let Err(error) = fs::remove_file(path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            log::warn!("OCR 临时数据清理失败: {}", error);
+        }
+    }
+}
+
+// Called before any recognition starts in this single-instance app. Only remove
+// files named by the OCR writer, never paths selected by the image save dialog.
+pub fn cleanup_ocr_artifacts(app: &tauri::AppHandle) {
+    if let Ok(dir) = app.path().app_log_dir() {
+        remove_ocr_file(&dir.join("ocr-diagnostic.log"));
+    }
+    let shared = env::temp_dir();
+    let legacy_log = shared.join("ocr-diagnostic.log");
+    // The legacy implementation used a generic filename in shared temp when
+    // app_log_dir failed. Confirm its signature before removing it.
+    if let Ok(file) = fs::File::open(&legacy_log) {
+        let mut header = vec![0; 512];
+        if let Ok(size) = file.take(512).read(&mut header) {
+            let header = String::from_utf8_lossy(&header[..size]);
+            if header.starts_with('[')
+                && (header.contains("] [backend] recognize_text_from_image start")
+                    || header.contains("] [frontend] [RapidOCR]")
+                    || header.contains("] [frontend] [OCR]"))
+            {
+                remove_ocr_file(&legacy_log);
+            }
+        }
+    }
+    for dir in ocr_temp_dir(app)
+        .into_iter()
+        .chain(std::iter::once(shared.clone()))
+    {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|ty| ty.is_file())
+                || !entry.file_name().to_str().is_some_and(is_generated_png)
+            {
+                continue;
+            }
+            // Shared temp can contain active requests from an older installation.
+            if dir == shared
+                && !entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age >= Duration::from_secs(3600))
+            {
+                continue;
+            }
+            remove_ocr_file(&entry.path());
         }
     }
 }
 
 pub async fn recognize_text_from_image(
     app_handle: tauri::AppHandle,
+    owner: String,
+    request_id: Option<String>,
     image_data: String,
     engine: Option<String>,
     language: Option<String>,
 ) -> Result<OcrRecognizeResult, String> {
-    crate::app_config::require_plugin_enabled(&app_handle, "screenshot")?;
-    let command_started_at = Instant::now();
-    let log_path = ocr_diagnostic_log_path(&app_handle);
-    append_ocr_log(
-        &log_path,
-        "backend",
-        "recognize_text_from_image start",
-        Some(&format!(
-            "requested_engine={:?}, requested_language={:?}, image_data_length={}",
-            engine,
-            language,
-            image_data.len()
-        )),
-    );
-
-    let engine = match OcrEngine::from_option(engine) {
-        Ok(engine) => engine,
-        Err(error) => {
-            append_ocr_log(&log_path, "backend", "invalid OCR engine", Some(&error));
-            return Err(error);
+    let started = Instant::now();
+    let engine = OcrEngine::from_option(engine)?;
+    let language = parse_language_hint(language)?;
+    let sidecar = find_rapidocr_candidate(&app_handle)
+        .ok_or_else(|| "RAPIDOCR_UNAVAILABLE: RapidOCR sidecar 未配置".to_string())?;
+    let temp_dir = ocr_temp_dir(&app_handle)?;
+    let run = OcrRun::start(owner, request_id);
+    let acquire = OCR_SLOTS.acquire();
+    tokio::pin!(acquire);
+    let slot = loop {
+        run.check()?;
+        tokio::select! {
+            slot = &mut acquire => break slot.map_err(|_| "OCR 任务队列已关闭")?,
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
         }
     };
-
-    let language_hint = match parse_language_hint(language) {
-        Ok(language) => language,
-        Err(error) => {
-            append_ocr_log(&log_path, "backend", "invalid OCR language", Some(&error));
-            return Err(error);
-        }
-    };
-
-    let image_bytes = match decode_image_data(&image_data) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            append_ocr_log(&log_path, "backend", "decode image failed", Some(&error));
-            return Err(error);
-        }
-    };
-    append_ocr_log(
-        &log_path,
-        "backend",
-        "image data decoded",
-        Some(&format!("decoded_bytes={}", image_bytes.len())),
-    );
-
-    let temp_image = match TempImageGuard::new(&image_bytes) {
-        Ok(image) => image,
-        Err(error) => {
-            append_ocr_log(&log_path, "backend", "create temp png failed", Some(&error));
-            return Err(error);
-        }
-    };
-    append_ocr_log(
-        &log_path,
-        "backend",
-        "temp png created",
-        Some(&format!(
-            "path={}, width={}, height={}",
-            temp_image.path().display(),
-            temp_image.width,
-            temp_image.height
-        )),
-    );
-
-    let sidecar = find_rapidocr_sidecar(&app_handle, &log_path).ok_or_else(|| {
-        let error = "RAPIDOCR_UNAVAILABLE: RapidOCR sidecar 未配置".to_string();
-        append_ocr_log(
-            &log_path,
-            "backend",
-            "RapidOCR sidecar unavailable",
-            Some(&error),
-        );
-        error
-    })?;
-
-    let temp_path = temp_image.path().to_path_buf();
-    let log_path_for_task = log_path.clone();
     let result = tokio::task::spawn_blocking(move || {
-        run_rapidocr_sidecar(
-            &sidecar,
-            &temp_path,
-            language_hint,
-            engine,
-            &log_path_for_task,
-        )
+        let _slot = slot;
+        run.check()?;
+        let image_bytes = decode_image_data(&image_data)?;
+        fs::create_dir_all(&temp_dir)
+            .map_err(|error| format!("OCR 缓存目录创建失败: {}", error))?;
+        let temp = TempImageGuard::from_input(&temp_dir, &image_bytes)?;
+        drop(image_bytes);
+        drop(image_data);
+        run_rapidocr_sidecar(&sidecar.path, &temp.0, language, engine, &run)
     })
     .await
-    .map_err(|e| format!("OCR 后端任务失败: {}", e))?;
-
-    append_ocr_log(
-        &log_path,
-        "backend",
-        "recognize_text_from_image finish",
-        Some(&format!(
-            "duration_ms={}, success={}",
-            command_started_at.elapsed().as_millis(),
-            result.is_ok()
-        )),
+    .map_err(|error| format!("OCR 后端任务失败: {}", error))?;
+    log::debug!(
+        "OCR 识别完成 duration_ms={} success={}",
+        started.elapsed().as_millis(),
+        result.is_ok()
     );
-
     result
 }
 
@@ -347,7 +412,7 @@ pub fn get_rapidocr_resource_status(
         })
         .collect::<Vec<_>>();
 
-    let found = find_rapidocr_candidate(&app_handle, None);
+    let found = find_rapidocr_candidate(&app_handle);
     Ok(RapidOcrResourceStatus {
         plugin_id: "screenshot".to_string(),
         resource_id: "rapidocr".to_string(),
@@ -360,40 +425,18 @@ pub fn get_rapidocr_resource_status(
     })
 }
 
-fn find_rapidocr_sidecar(app_handle: &tauri::AppHandle, log_path: &Path) -> Option<PathBuf> {
-    find_rapidocr_candidate(app_handle, Some(log_path)).map(|candidate| candidate.path)
-}
-
 #[derive(Debug, Clone)]
 struct RapidOcrCandidate {
     path: PathBuf,
     source: String,
 }
 
-fn find_rapidocr_candidate(
-    app_handle: &tauri::AppHandle,
-    log_path: Option<&Path>,
-) -> Option<RapidOcrCandidate> {
+fn find_rapidocr_candidate(app_handle: &tauri::AppHandle) -> Option<RapidOcrCandidate> {
     for env_key in ["SNIPPETS_RAPIDOCR_PATH", "RAPIDOCR_PATH"] {
         if let Ok(path) = env::var(env_key) {
             let candidate = PathBuf::from(path);
-            if let Some(log_path) = log_path {
-                append_ocr_log(
-                    log_path,
-                    "backend",
-                    "check sidecar env path",
-                    Some(&format!("{}={}", env_key, candidate.display())),
-                );
-            }
+
             if candidate.is_file() {
-                if let Some(log_path) = log_path {
-                    append_ocr_log(
-                        log_path,
-                        "backend",
-                        "sidecar found from env",
-                        Some(&format!("path={}", candidate.display())),
-                    );
-                }
                 return Some(RapidOcrCandidate {
                     path: candidate,
                     source: format!("env:{}", env_key),
@@ -408,23 +451,8 @@ fn find_rapidocr_candidate(
     for (root, source) in roots {
         for exe_name in exe_names {
             let candidate = root.join(exe_name);
-            if let Some(log_path) = log_path {
-                append_ocr_log(
-                    log_path,
-                    "backend",
-                    "check sidecar path",
-                    Some(&format!("source={}, path={}", source, candidate.display())),
-                );
-            }
+
             if candidate.is_file() {
-                if let Some(log_path) = log_path {
-                    append_ocr_log(
-                        log_path,
-                        "backend",
-                        "sidecar found",
-                        Some(&format!("source={}, path={}", source, candidate.display())),
-                    );
-                }
                 return Some(RapidOcrCandidate {
                     path: candidate,
                     source,
@@ -543,263 +571,65 @@ fn run_rapidocr_sidecar(
     image_path: &Path,
     language_hint: Option<OcrLanguage>,
     engine: OcrEngine,
-    log_path: &Path,
+    run: &OcrRun,
 ) -> Result<OcrRecognizeResult, String> {
-    let sidecar_started_at = Instant::now();
     let primary_languages = build_primary_language_candidates(language_hint, engine);
     let fallback_languages =
         build_fallback_language_candidates(language_hint, engine, &primary_languages);
 
-    append_ocr_log(
-        log_path,
-        "backend",
-        "RapidOCR sidecar start",
-        Some(&format!(
-            "sidecar={}, image={}, requested_language={:?}, primary_languages={:?}, fallback_languages={:?}",
-            sidecar.display(),
-            image_path.display(),
-            language_hint.as_ref().map(|item| item.label()),
-            primary_languages
-                .iter()
-                .map(|item| item.label())
-                .collect::<Vec<_>>(),
-            fallback_languages
-                .iter()
-                .map(|item| item.label())
-                .collect::<Vec<_>>()
-        )),
-    );
-
-    let (mut result, mut best_score) = run_rapidocr_candidate_set(
-        sidecar,
-        image_path,
-        language_hint,
-        &primary_languages,
-        log_path,
-        "original-primary",
-    )?;
-
+    let (mut result, mut best_score) =
+        run_rapidocr_candidate_set(sidecar, image_path, language_hint, &primary_languages, run)?;
     if should_retry_transformed_image(&result, best_score) {
-        let original_dimensions = image::image_dimensions(image_path)
-            .map(|(width, height)| (width as f64, height as f64))
-            .ok();
-
-        append_ocr_log(
-            log_path,
-            "backend",
-            "RapidOCR original orientation low quality, retry transformed images",
-            Some(&format!(
-                "language={}, score={:.2}, confidence={:.2}, text_preview={}",
-                result.language,
-                best_score,
-                result.confidence,
-                preview_for_log(&result.full_text, 300)
-            )),
-        );
-
-        for transform in [ImageRetryTransform::Rotate180] {
-            let transform_label = transform.label();
-            match create_transformed_temp_image(image_path, transform, log_path) {
-                Ok(transformed_image) => {
-                    match run_rapidocr_candidate_set(
-                        sidecar,
-                        transformed_image.path(),
-                        language_hint,
-                        &primary_languages,
-                        log_path,
-                        transform_label,
-                    ) {
-                        Ok((mut retry_result, retry_score)) => {
-                            if let Some((width, height)) = original_dimensions {
-                                remap_transformed_result_to_original(
-                                    &mut retry_result,
-                                    transform,
-                                    width,
-                                    height,
-                                );
-                                append_ocr_log(
-                                    log_path,
-                                    "backend",
-                                    "RapidOCR transformed result remapped to original coordinates",
-                                    Some(&format!(
-                                        "transform={}, width={:.0}, height={:.0}, text_preview={}",
-                                        transform_label,
-                                        width,
-                                        height,
-                                        preview_for_log(&retry_result.full_text, 300)
-                                    )),
-                                );
-                            }
-
-                            if retry_score > best_score + 25.0 {
-                                append_ocr_log(
-                                    log_path,
-                                    "backend",
-                                    "RapidOCR transformed result selected",
-                                    Some(&format!(
-                                        "transform={}, language={}, previous_score={:.2}, retry_score={:.2}, confidence={:.2}",
-                                        transform_label,
-                                        retry_result.language,
-                                        best_score,
-                                        retry_score,
-                                        retry_result.confidence
-                                    )),
-                                );
-                                result = retry_result;
-                                best_score = retry_score;
-                                if !should_retry_transformed_image(&result, best_score) {
-                                    append_ocr_log(
-                                        log_path,
-                                        "backend",
-                                        "RapidOCR transformed retry accepted, skip remaining transforms",
-                                        Some(&format!(
-                                            "transform={}, language={}, score={:.2}, confidence={:.2}",
-                                            transform_label,
-                                            result.language,
-                                            best_score,
-                                            result.confidence
-                                        )),
-                                    );
-                                    break;
-                                }
-                            } else {
-                                append_ocr_log(
-                                    log_path,
-                                    "backend",
-                                    "RapidOCR current result kept after transformed retry",
-                                    Some(&format!(
-                                        "transform={}, current_score={:.2}, retry_score={:.2}",
-                                        transform_label, best_score, retry_score
-                                    )),
-                                );
-                            }
-                        }
-                        Err(error) => {
-                            append_ocr_log(
-                                log_path,
-                                "backend",
-                                "RapidOCR transformed retry failed",
-                                Some(&format!("transform={}, error={}", transform_label, error)),
-                            );
-                        }
+        run.check()?;
+        if let Ok(original) = image::open(image_path) {
+            let transform = ImageRetryTransform::Rotate180;
+            let (width, height) = (original.width(), original.height());
+            if let Ok(rotated) = TempImageGuard::save(
+                image_path.parent().ok_or("缺少 OCR 缓存目录")?,
+                &original.rotate180(),
+            ) {
+                if let Ok((mut retry, score)) = run_rapidocr_candidate_set(
+                    sidecar,
+                    &rotated.0,
+                    language_hint,
+                    &primary_languages,
+                    run,
+                ) {
+                    if score > best_score + 25.0 {
+                        remap_transformed_result_to_original(
+                            &mut retry,
+                            transform,
+                            width as f64,
+                            height as f64,
+                        );
+                        result = retry;
+                        best_score = score;
                     }
-                }
-                Err(error) => {
-                    append_ocr_log(
-                        log_path,
-                        "backend",
-                        "RapidOCR transformed temp image failed",
-                        Some(&format!("transform={}, error={}", transform_label, error)),
-                    );
                 }
             }
         }
     }
-
     if should_try_fallback_language_candidates(&result, best_score)
         && !fallback_languages.is_empty()
     {
-        append_ocr_log(
-            log_path,
-            "backend",
-            "RapidOCR primary languages still low quality, retry fallback languages",
-            Some(&format!(
-                "current_language={}, current_score={:.2}, confidence={:.2}, fallback_languages={:?}",
-                result.language,
-                best_score,
-                result.confidence,
-                fallback_languages
-                    .iter()
-                    .map(|item| item.label())
-                    .collect::<Vec<_>>()
-            )),
-        );
-
-        match run_rapidocr_candidate_set(
-            sidecar,
-            image_path,
-            language_hint,
-            &fallback_languages,
-            log_path,
-            "original-fallback",
-        ) {
-            Ok((fallback_result, fallback_score)) => {
-                if fallback_score > best_score + 25.0 {
-                    append_ocr_log(
-                        log_path,
-                        "backend",
-                        "RapidOCR fallback language result selected",
-                        Some(&format!(
-                            "language={}, previous_score={:.2}, fallback_score={:.2}, confidence={:.2}",
-                            fallback_result.language,
-                            best_score,
-                            fallback_score,
-                            fallback_result.confidence
-                        )),
-                    );
-                    result = fallback_result;
-                    best_score = fallback_score;
-                } else {
-                    append_ocr_log(
-                        log_path,
-                        "backend",
-                        "RapidOCR primary result kept after fallback languages",
-                        Some(&format!(
-                            "current_score={:.2}, fallback_score={:.2}",
-                            best_score, fallback_score
-                        )),
-                    );
-                }
-            }
-            Err(error) => {
-                append_ocr_log(
-                    log_path,
-                    "backend",
-                    "RapidOCR fallback language retry failed",
-                    Some(&error),
-                );
+        run.check()?;
+        if let Ok((fallback, score)) =
+            run_rapidocr_candidate_set(sidecar, image_path, language_hint, &fallback_languages, run)
+        {
+            if score > best_score + 25.0 {
+                result = fallback;
+                best_score = score;
             }
         }
     }
-
+    run.check()?;
     if is_final_ocr_result_low_quality(&result, best_score) {
-        let language = OcrLanguage::from_label(&result.language).unwrap_or(OcrLanguage::English);
-        let breakdown = score_ocr_result_breakdown(&result, language);
-        let error =
+        return Err(
             "OCR_RECOGNITION_LOW_QUALITY: OCR 识别质量过低，请重新选择更清晰或方向正确的文本区域"
-                .to_string();
-        append_ocr_log(
-            log_path,
-            "backend",
-            "RapidOCR final result rejected as low quality",
-            Some(&format!(
-                "language={}, score={:.2}, confidence={:.2}, garbage_penalty={:.2}, script_mismatch_penalty={:.2}, latin_gibberish_penalty={:.2}, text_preview={}",
-                result.language,
-                best_score,
-                result.confidence,
-                breakdown.garbage_penalty,
-                breakdown.script_mismatch_penalty,
-                breakdown.latin_gibberish_penalty,
-                preview_for_log(&result.full_text, 300)
-            )),
+                .into(),
         );
-        return Err(error);
     }
-
-    append_ocr_log(
-        log_path,
-        "backend",
-        "RapidOCR best result selected",
-        Some(&format!(
-            "language={}, score={:.2}, confidence={:.2}, chars={}, duration_ms={}",
-            result.language,
-            best_score,
-            result.confidence,
-            result.full_text.chars().count(),
-            sidecar_started_at.elapsed().as_millis()
-        )),
-    );
-    result.engine = "rapidocr".to_string();
+    result.engine = "rapidocr".into();
     Ok(result)
 }
 
@@ -808,159 +638,50 @@ fn run_rapidocr_candidate_set(
     image_path: &Path,
     language_hint: Option<OcrLanguage>,
     candidate_languages: &[OcrLanguage],
-    log_path: &Path,
-    orientation: &str,
+    run: &OcrRun,
 ) -> Result<(OcrRecognizeResult, f64), String> {
-    let candidate_set_started_at = Instant::now();
-    let mut candidate_errors = Vec::new();
-    let mut successful_candidates: Vec<(OcrLanguage, OcrRecognizeResult, f64)> = Vec::new();
-    let mut best_result: Option<OcrRecognizeResult> = None;
-    let mut best_score = f64::MIN;
-
-    append_ocr_log(
-        log_path,
-        "backend",
-        "RapidOCR candidate set start",
-        Some(&format!(
-            "orientation={}, image={}, requested_language={:?}, candidate_languages={:?}",
-            orientation,
-            image_path.display(),
-            language_hint.as_ref().map(|item| item.label()),
-            candidate_languages
+    let mut candidates = Vec::new();
+    let mut last_error = None;
+    // Join in configured model order so ties are independent of process scheduling.
+    for group in candidate_languages.chunks(2) {
+        run.check()?;
+        thread::scope(|scope| {
+            let workers: Vec<_> = group
                 .iter()
-                .map(|item| item.label())
-                .collect::<Vec<_>>()
-        )),
-    );
-
-    if language_hint.is_some() {
-        if let Some(language) = candidate_languages.first().copied() {
-            match run_rapidocr_language_candidate(sidecar, image_path, language, log_path)? {
-                LanguageCandidateOutcome::Success { result, score } => {
-                    best_score = score;
-                    successful_candidates.push((language, result.clone(), score));
-                    best_result = Some(result);
-                }
-                LanguageCandidateOutcome::Failed { language, errors } => {
-                    candidate_errors.push(format!(
-                        "{} => {}",
-                        language.label(),
-                        errors.join(" | ")
-                    ));
+                .map(|&language| {
+                    scope.spawn(move || {
+                        run_rapidocr_language_candidate(sidecar, image_path, language, run)
+                    })
+                })
+                .collect();
+            for (&language, worker) in group.iter().zip(workers) {
+                match worker.join().map_err(|_| "OCR 模型任务意外结束")? {
+                    Ok((result, score)) => candidates.push((language, result, score)),
+                    Err(error) => last_error = Some(error),
                 }
             }
-        }
-    } else {
-        let (sender, receiver) = mpsc::channel();
-        let mut handles = Vec::new();
-        let worker_count = candidate_languages.len();
-
-        for language in candidate_languages.iter().copied() {
-            let sender = sender.clone();
-            let sidecar = sidecar.to_path_buf();
-            let image_path = image_path.to_path_buf();
-            let log_path = log_path.to_path_buf();
-
-            handles.push(thread::spawn(move || {
-                let outcome =
-                    run_rapidocr_language_candidate(&sidecar, &image_path, language, &log_path);
-                let _ = sender.send(outcome);
-            }));
-        }
-        drop(sender);
-
-        for outcome in receiver.iter().take(worker_count) {
-            match outcome? {
-                LanguageCandidateOutcome::Success { result, score } => {
-                    successful_candidates.push((
-                        OcrLanguage::from_label(&result.language)?,
-                        result.clone(),
-                        score,
-                    ));
-                    if score > best_score {
-                        best_score = score;
-                        best_result = Some(result);
-                    }
-                }
-                LanguageCandidateOutcome::Failed { language, errors } => {
-                    candidate_errors.push(format!(
-                        "{} => {}",
-                        language.label(),
-                        errors.join(" | ")
-                    ));
-                }
-            }
-        }
-
-        for handle in handles {
-            let _ = handle.join();
-        }
+            Ok::<_, String>(())
+        })?;
     }
-
+    run.check()?;
+    let best = candidates
+        .iter()
+        .reduce(|left, right| if right.2 > left.2 { right } else { left })
+        .ok_or_else(|| last_error.unwrap_or_else(|| "RapidOCR 识别失败".to_string()))?;
+    let mut selected = best;
     if language_hint.is_none() {
-        if let Some((preserved_language, preserved_result, preserved_score, reason)) =
-            select_cjk_preserving_auto_result(&successful_candidates, best_result.as_ref())
-        {
-            append_ocr_log(
-                log_path,
-                "backend",
-                "RapidOCR CJK-preserving auto result selected",
-                Some(&format!(
-                    "language={}, previous_language={}, previous_score={:.2}, preserved_score={:.2}, reason={}",
-                    preserved_language.label(),
-                    best_result
-                        .as_ref()
-                        .map(|result| result.language.as_str())
-                        .unwrap_or("unknown"),
-                    best_score,
-                    preserved_score,
-                    reason
-                )),
-            );
-            best_result = Some(preserved_result);
-            best_score = preserved_score;
+        if let Some(preferred) = select_cjk_preserving_auto_result(&candidates, &best.1) {
+            selected = preferred;
         }
     }
-
-    if let Some(mut result) = best_result {
-        if language_hint.is_none() {
-            merge_mixed_script_blocks(&mut result, &successful_candidates, log_path);
-        }
-
-        append_ocr_log(
-            log_path,
-            "backend",
-            "RapidOCR candidate set finish",
-            Some(&format!(
-                "orientation={}, duration_ms={}, best_language={}, best_score={:.2}, confidence={:.2}, blocks={}, chars={}",
-                orientation,
-                candidate_set_started_at.elapsed().as_millis(),
-                result.language,
-                best_score,
-                result.confidence,
-                result.blocks.len(),
-                result.full_text.chars().count()
-            )),
-        );
-        return Ok((result, best_score));
-    }
-
-    let error = format!(
-        "RapidOCR sidecar 调用失败: {}",
-        candidate_errors
-            .last()
-            .cloned()
-            .unwrap_or_else(|| "没有可用调用协议".to_string())
-    );
-    append_ocr_log(log_path, "backend", "RapidOCR sidecar failed", Some(&error));
-    Err(error)
+    // Keep text, boxes and scores from the same model candidate.
+    Ok((selected.1.clone(), selected.2))
 }
 
-fn select_cjk_preserving_auto_result(
-    candidates: &[(OcrLanguage, OcrRecognizeResult, f64)],
-    best_result: Option<&OcrRecognizeResult>,
-) -> Option<(OcrLanguage, OcrRecognizeResult, f64, String)> {
-    let best_result = best_result?;
+fn select_cjk_preserving_auto_result<'a>(
+    candidates: &'a [(OcrLanguage, OcrRecognizeResult, f64)],
+    best_result: &OcrRecognizeResult,
+) -> Option<&'a (OcrLanguage, OcrRecognizeResult, f64)> {
     let best_language = OcrLanguage::from_label(&best_result.language).ok()?;
     if best_language != OcrLanguage::English || reliable_cjk_char_count(best_result) > 0 {
         return None;
@@ -983,19 +704,6 @@ fn select_cjk_preserving_auto_result(
                     .unwrap_or(std::cmp::Ordering::Equal)
             },
         )
-        .map(|(language, result, score)| {
-            (
-                *language,
-                result.clone(),
-                *score,
-                format!(
-                    "reliable_cjk={}, confidence={:.2}, score={:.2}",
-                    reliable_cjk_char_count(result),
-                    result.confidence,
-                    score
-                ),
-            )
-        })
 }
 
 fn is_cjk_preserving_auto_candidate(
@@ -1009,8 +717,11 @@ fn is_cjk_preserving_auto_candidate(
     if !has_comparable_text_coverage(result, best_result) {
         return false;
     }
-    let best_confidence = best_result.confidence.clamp(0.0, 100.0);
-    if result.confidence < 82.0 || result.confidence + 10.0 < best_confidence {
+    let best_confidence = best_result.confidence.unwrap_or_default();
+    if result
+        .confidence
+        .is_none_or(|score| score < 82.0 || score + 10.0 < best_confidence)
+    {
         return false;
     }
     if score < 140.0 {
@@ -1043,7 +754,7 @@ fn non_whitespace_char_count(text: &str) -> usize {
 
 fn cjk_preserving_candidate_rank(result: &OcrRecognizeResult, score: f64) -> f64 {
     reliable_cjk_char_count(result) as f64 * 100.0
-        + result.confidence.clamp(0.0, 100.0) * 2.0
+        + result.confidence.unwrap_or_default() * 2.0
         + score
 }
 
@@ -1051,366 +762,14 @@ fn reliable_cjk_char_count(result: &OcrRecognizeResult) -> usize {
     result
         .blocks
         .iter()
-        .filter(|block| block.confidence >= 72.0)
+        .filter(|block| block.confidence.is_some_and(|score| score >= 72.0))
         .map(|block| script_stats(&block.text).cjk_count)
         .sum()
-}
-
-fn merge_mixed_script_blocks(
-    result: &mut OcrRecognizeResult,
-    candidates: &[(OcrLanguage, OcrRecognizeResult, f64)],
-    log_path: &Path,
-) {
-    let Ok(base_language) = OcrLanguage::from_label(&result.language) else {
-        return;
-    };
-    if base_language != OcrLanguage::English {
-        return;
-    }
-
-    let mut replacements = Vec::new();
-    for block in &mut result.blocks {
-        let Some((candidate_language, replacement_text, overlap)) =
-            find_mixed_script_replacement(block, candidates, base_language)
-        else {
-            continue;
-        };
-
-        let previous_text = block.text.clone();
-        block.text = replacement_text;
-        replacements.push(format!(
-            "{} overlap={:.2}: {} => {}",
-            candidate_language.label(),
-            overlap,
-            preview_for_log(&previous_text, 80),
-            preview_for_log(&block.text, 80)
-        ));
-    }
-
-    if replacements.is_empty() {
-        return;
-    }
-
-    normalize_result_reading_order(result);
-    if !result.language.contains("+mixed") {
-        result.language = format!("{}+mixed", result.language);
-    }
-    append_ocr_log(
-        log_path,
-        "backend",
-        "RapidOCR mixed-script block replacements applied",
-        Some(&format!(
-            "count={}, replacements={}",
-            replacements.len(),
-            replacements.join(" | ")
-        )),
-    );
-}
-
-fn find_mixed_script_replacement(
-    block: &OcrTextBlock,
-    candidates: &[(OcrLanguage, OcrRecognizeResult, f64)],
-    base_language: OcrLanguage,
-) -> Option<(OcrLanguage, String, f64)> {
-    let base_stats = script_stats(&block.text);
-    if base_stats.cjk_count > 0 {
-        return None;
-    }
-
-    let mut best: Option<(OcrLanguage, String, f64)> = None;
-    for (language, result, _) in candidates {
-        if *language == base_language {
-            continue;
-        }
-        if !matches!(
-            language,
-            OcrLanguage::ChineseSimplified
-                | OcrLanguage::ChineseTraditional
-                | OcrLanguage::Japanese
-        ) {
-            continue;
-        }
-
-        for candidate_block in &result.blocks {
-            let candidate_stats = script_stats(&candidate_block.text);
-            if candidate_stats.cjk_count < 2 {
-                continue;
-            }
-
-            let overlap = block_overlap_ratio(block, candidate_block);
-            let same_line_tail =
-                is_same_line_tail_mixed_script_candidate(block, candidate_block, overlap);
-            if overlap < 0.58 && !same_line_tail {
-                continue;
-            }
-            let replacement_text = if candidate_block.text.trim().chars().count() + 8
-                < block.text.trim().chars().count()
-            {
-                merge_inline_mixed_script_text(block, candidate_block)
-            } else {
-                candidate_block.text.trim().to_string()
-            };
-            let match_score = if same_line_tail {
-                overlap.max(0.57 + vertical_overlap_ratio(block, candidate_block) * 0.2)
-            } else {
-                overlap
-            };
-
-            if best
-                .as_ref()
-                .map(|(_, _, best_overlap)| match_score > *best_overlap)
-                .unwrap_or(true)
-            {
-                best = Some((*language, replacement_text, match_score));
-            }
-        }
-    }
-
-    best
-}
-
-fn is_same_line_tail_mixed_script_candidate(
-    base: &OcrTextBlock,
-    candidate: &OcrTextBlock,
-    overlap: f64,
-) -> bool {
-    if overlap >= 0.58 {
-        return true;
-    }
-    if !looks_like_inline_cjk_ocr_garbage(&base.text) {
-        return false;
-    }
-    if vertical_overlap_ratio(base, candidate) < 0.46 {
-        return false;
-    }
-
-    let base_right = base.x + base.width;
-    let candidate_center_x = candidate.x + candidate.width * 0.5;
-    candidate_center_x > base.x + base.width * 0.45
-        && candidate.x <= base_right + base.line_height.max(base.height).max(16.0) * 8.0
-}
-
-fn looks_like_inline_cjk_ocr_garbage(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    if !(lower.contains("language") || lower.contains("setting")) {
-        return false;
-    }
-
-    lower.contains("##")
-        || lower.contains("#/")
-        || lower.contains("/#")
-        || lower.contains("i#")
-        || lower.contains("itit")
-}
-
-fn merge_inline_mixed_script_text(base: &OcrTextBlock, candidate: &OcrTextBlock) -> String {
-    let base_text = base.text.trim();
-    let candidate_text = candidate.text.trim();
-    if base_text.is_empty() {
-        return candidate_text.to_string();
-    }
-    if candidate_text.is_empty() {
-        return base_text.to_string();
-    }
-
-    let relative_x = ((candidate.x + candidate.width * 0.5) - base.x) / base.width.max(1.0);
-    if relative_x > 0.55 {
-        return merge_inline_candidate_into_suffix(base_text, candidate_text, true);
-    }
-    if relative_x < 0.25 {
-        return merge_inline_candidate_into_prefix(base_text, candidate_text);
-    }
-
-    merge_inline_candidate_by_position(base_text, candidate_text, relative_x)
-}
-
-fn merge_inline_candidate_into_suffix(
-    base_text: &str,
-    candidate_text: &str,
-    prefer_punctuation_boundary: bool,
-) -> String {
-    if prefer_punctuation_boundary {
-        if let Some(index) = find_last_inline_boundary(base_text) {
-            let prefix = base_text[..index].trim_end();
-            return format!(
-                "{} {}{}",
-                prefix,
-                candidate_text,
-                trailing_sentence_punctuation(base_text, candidate_text)
-            )
-            .trim()
-            .to_string();
-        }
-    }
-
-    let split_index = previous_char_boundary(
-        base_text,
-        base_text.len().saturating_sub(candidate_text.len()),
-    );
-    format!(
-        "{} {}{}",
-        base_text[..split_index].trim_end(),
-        candidate_text,
-        trailing_sentence_punctuation(base_text, candidate_text)
-    )
-    .trim()
-    .to_string()
-}
-
-fn merge_inline_candidate_into_prefix(base_text: &str, candidate_text: &str) -> String {
-    let suffix_start = next_word_boundary(base_text, candidate_text.len().min(base_text.len()));
-    format!(
-        "{} {}",
-        candidate_text,
-        base_text[suffix_start..].trim_start()
-    )
-    .trim()
-    .to_string()
-}
-
-fn merge_inline_candidate_by_position(
-    base_text: &str,
-    candidate_text: &str,
-    relative_x: f64,
-) -> String {
-    let char_count = base_text.chars().count().max(1);
-    let approximate_char = ((char_count as f64) * relative_x.clamp(0.0, 1.0)).round() as usize;
-    let byte_index = byte_index_for_char(base_text, approximate_char);
-    let split_index = previous_word_boundary(base_text, byte_index);
-    merge_inline_candidate_into_suffix(&base_text[..split_index], candidate_text, false)
-}
-
-fn find_last_inline_boundary(text: &str) -> Option<usize> {
-    [",", "，", ":", "：", ";", "；"]
-        .iter()
-        .filter_map(|marker| text.rfind(marker).map(|index| index + marker.len()))
-        .max()
-}
-
-fn trailing_sentence_punctuation(base_text: &str, candidate_text: &str) -> &'static str {
-    let candidate_last = candidate_text.chars().rev().find(|ch| !ch.is_whitespace());
-    if matches!(candidate_last, Some('.' | '。' | '!' | '！' | '?' | '？')) {
-        return "";
-    }
-
-    match base_text.chars().rev().find(|ch| !ch.is_whitespace()) {
-        Some('.') => ".",
-        Some('。') => "。",
-        Some('!') => "!",
-        Some('！') => "！",
-        Some('?') => "?",
-        Some('？') => "？",
-        _ => "",
-    }
-}
-
-fn previous_word_boundary(text: &str, index: usize) -> usize {
-    let mut boundary = previous_char_boundary(text, index);
-    while boundary > 0 {
-        let previous = text[..boundary].chars().last();
-        if matches!(previous, Some(ch) if ch.is_whitespace() || ch.is_ascii_punctuation()) {
-            break;
-        }
-        boundary = previous_char_boundary(text, boundary.saturating_sub(1));
-    }
-    boundary
-}
-
-fn next_word_boundary(text: &str, index: usize) -> usize {
-    let mut boundary = previous_char_boundary(text, index);
-    while boundary < text.len() {
-        let current = text[boundary..].chars().next();
-        if matches!(current, Some(ch) if ch.is_whitespace() || ch.is_ascii_punctuation()) {
-            break;
-        }
-        boundary += current.map(char::len_utf8).unwrap_or(1);
-    }
-    boundary
-}
-
-fn previous_char_boundary(text: &str, index: usize) -> usize {
-    let mut boundary = index.min(text.len());
-    while boundary > 0 && !text.is_char_boundary(boundary) {
-        boundary -= 1;
-    }
-    boundary
-}
-
-fn byte_index_for_char(text: &str, char_index: usize) -> usize {
-    text.char_indices()
-        .nth(char_index)
-        .map(|(index, _)| index)
-        .unwrap_or(text.len())
-}
-
-fn block_overlap_ratio(left: &OcrTextBlock, right: &OcrTextBlock) -> f64 {
-    let left_area = (left.width.max(0.0) * left.height.max(0.0)).max(1.0);
-    let right_area = (right.width.max(0.0) * right.height.max(0.0)).max(1.0);
-    let intersection_left = left.x.max(right.x);
-    let intersection_top = left.y.max(right.y);
-    let intersection_right = (left.x + left.width).min(right.x + right.width);
-    let intersection_bottom = (left.y + left.height).min(right.y + right.height);
-    let intersection_width = (intersection_right - intersection_left).max(0.0);
-    let intersection_height = (intersection_bottom - intersection_top).max(0.0);
-    let intersection_area = intersection_width * intersection_height;
-    intersection_area / left_area.min(right_area)
-}
-
-fn vertical_overlap_ratio(left: &OcrTextBlock, right: &OcrTextBlock) -> f64 {
-    let left_height = left.height.max(left.line_height).max(1.0);
-    let right_height = right.height.max(right.line_height).max(1.0);
-    let intersection_top = left.y.max(right.y);
-    let intersection_bottom = (left.y + left_height).min(right.y + right_height);
-    let intersection_height = (intersection_bottom - intersection_top).max(0.0);
-    intersection_height / left_height.min(right_height)
 }
 
 #[derive(Debug, Clone, Copy)]
 enum ImageRetryTransform {
     Rotate180,
-}
-
-impl ImageRetryTransform {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Rotate180 => "rotate180",
-        }
-    }
-}
-
-fn create_transformed_temp_image(
-    image_path: &Path,
-    transform: ImageRetryTransform,
-    log_path: &Path,
-) -> Result<TempGeneratedImageGuard, String> {
-    let image = image::open(image_path).map_err(|e| format!("OCR 图像重试图片读取失败: {}", e))?;
-    let transformed = match transform {
-        ImageRetryTransform::Rotate180 => image.rotate180(),
-    };
-    let path = env::temp_dir().join(format!(
-        "snippets_ocr_{}_{}.png",
-        transform.label(),
-        uuid::Uuid::new_v4()
-    ));
-
-    transformed
-        .save_with_format(&path, image::ImageFormat::Png)
-        .map_err(|e| format!("OCR 图像重试图片写入失败: {}", e))?;
-
-    append_ocr_log(
-        log_path,
-        "backend",
-        "RapidOCR transformed temp png created",
-        Some(&format!(
-            "transform={}, path={}, width={}, height={}",
-            transform.label(),
-            path.display(),
-            transformed.width(),
-            transformed.height()
-        )),
-    );
-
-    Ok(TempGeneratedImageGuard { path })
 }
 
 fn remap_transformed_result_to_original(
@@ -1428,46 +787,7 @@ fn remap_transformed_result_to_original(
         }
     }
 
-    normalize_result_reading_order(result);
-}
-
-fn normalize_result_reading_order(result: &mut OcrRecognizeResult) {
-    if result.blocks.is_empty() {
-        return;
-    }
-
-    let average_line_height = result
-        .blocks
-        .iter()
-        .map(|block| block.line_height.max(block.height).max(16.0))
-        .sum::<f64>()
-        / result.blocks.len() as f64;
-
-    result.blocks.sort_by(|left, right| {
-        let y_diff = left.y - right.y;
-        if y_diff.abs() > average_line_height * 0.45 {
-            left.y
-                .partial_cmp(&right.y)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        } else {
-            left.x
-                .partial_cmp(&right.x)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        }
-    });
-
-    let text = result
-        .blocks
-        .iter()
-        .map(|block| block.text.as_str())
-        .filter(|text| !text.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    if !text.is_empty() {
-        result.full_text = text.clone();
-        result.text = text;
-    }
+    // Box coordinates return to desktop space; text remains in the model’s upright reading order.
 }
 
 struct SidecarAttempt {
@@ -1475,143 +795,37 @@ struct SidecarAttempt {
     args: Vec<OsString>,
 }
 
-enum LanguageCandidateOutcome {
-    Success {
-        result: OcrRecognizeResult,
-        score: f64,
-    },
-    Failed {
-        language: OcrLanguage,
-        errors: Vec<String>,
-    },
-}
-
 fn run_rapidocr_language_candidate(
     sidecar: &Path,
     image_path: &Path,
     language: OcrLanguage,
-    log_path: &Path,
-) -> Result<LanguageCandidateOutcome, String> {
-    let language_started_at = Instant::now();
-    let attempts = build_rapidocr_attempts(image_path, language);
-    append_ocr_log(
-        log_path,
-        "backend",
-        "RapidOCR language candidate start",
-        Some(&format!(
-            "language={}, rec={}, keys={}, attempts={}",
-            language.label(),
-            language.rapidocr_rec_model(),
-            language.rapidocr_keys(),
-            attempts.len()
-        )),
-    );
-
-    let mut language_errors = Vec::new();
-
-    for attempt in attempts {
-        append_ocr_log(
-            log_path,
-            "backend",
-            "RapidOCR sidecar attempt",
-            Some(&format!(
-                "language={}, label={}, args={}",
-                language.label(),
-                attempt.label,
-                format_args_for_log(&attempt.args)
-            )),
-        );
-
-        match run_sidecar_attempt(sidecar, &attempt) {
-            Ok(output) => {
-                append_ocr_log(
-                    log_path,
-                    "backend",
-                    "RapidOCR sidecar stdout",
-                    Some(&format!(
-                        "language={}, label={}, chars={}, preview={}",
-                        language.label(),
-                        attempt.label,
-                        output.chars().count(),
-                        preview_for_log(&output, 1200)
-                    )),
-                );
-
-                if output.trim().is_empty() {
-                    language_errors.push(format!("{}: 无输出", attempt.label));
-                    continue;
-                }
-                if looks_like_cli_help(&output) {
-                    language_errors
-                        .push(format!("{}: 输出为命令帮助，不是 OCR JSON", attempt.label));
-                    continue;
-                }
-
-                let mut result = parse_rapidocr_output(&output)?;
-                result.engine = format!("rapidocr:{}", language.label());
-                result.language = language.label().to_string();
-                let score_breakdown = score_ocr_result_breakdown(&result, language);
-                let score = score_breakdown.total;
-
-                append_ocr_log(
-                    log_path,
-                    "backend",
-                    "RapidOCR parse success",
-                    Some(&format!(
-                        "language={}, label={}, duration_ms={}, score={:.2}, chars={}, blocks={}, confidence={:.2}, readable_bonus={:.2}, script_presence_bonus={:.2}, garbage_penalty={:.2}, script_mismatch_penalty={:.2}, competing_script_penalty={:.2}, latin_gibberish_penalty={:.2}, low_confidence_penalty={:.2}, text_preview={}",
-                        language.label(),
-                        attempt.label,
-                        language_started_at.elapsed().as_millis(),
-                        score,
-                        result.full_text.chars().count(),
-                        result.blocks.len(),
-                        result.confidence,
-                        score_breakdown.readable_bonus,
-                        score_breakdown.script_presence_bonus,
-                        score_breakdown.garbage_penalty,
-                        score_breakdown.script_mismatch_penalty,
-                        score_breakdown.competing_script_penalty,
-                        score_breakdown.latin_gibberish_penalty,
-                        score_breakdown.low_confidence_penalty,
-                        preview_for_log(&result.full_text, 500)
-                    )),
-                );
-
-                return Ok(LanguageCandidateOutcome::Success { result, score });
+    run: &OcrRun,
+) -> Result<(OcrRecognizeResult, f64), String> {
+    let mut last_error = "没有可用调用协议".to_string();
+    for attempt in build_rapidocr_attempts(image_path, language) {
+        run.check()?;
+        match run_sidecar_attempt(sidecar, &attempt, run) {
+            Ok(output) if !output.trim().is_empty() => {
+                let mut result = match parse_rapidocr_output(&output) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        last_error = error;
+                        continue;
+                    }
+                };
+                result.language = language.label().into();
+                let score = score_ocr_result_breakdown(&result, language).total;
+                return Ok((result, score));
             }
-            Err(error) => {
-                append_ocr_log(
-                    log_path,
-                    "backend",
-                    "RapidOCR sidecar attempt failed",
-                    Some(&format!(
-                        "language={}, label={}, error={}",
-                        language.label(),
-                        attempt.label,
-                        error
-                    )),
-                );
-                language_errors.push(format!("{}: {}", attempt.label, error));
-            }
+            Ok(_) => last_error = format!("{}: 未返回识别结果", attempt.label),
+            Err(error) => last_error = format!("{}: {}", attempt.label, error),
         }
     }
-
-    append_ocr_log(
-        log_path,
-        "backend",
-        "RapidOCR language candidate failed",
-        Some(&format!(
-            "language={}, duration_ms={}, errors={}",
-            language.label(),
-            language_started_at.elapsed().as_millis(),
-            language_errors.join(" | ")
-        )),
-    );
-
-    Ok(LanguageCandidateOutcome::Failed {
-        language,
-        errors: language_errors,
-    })
+    Err(format!(
+        "RapidOCR {} 识别失败: {}",
+        language.label(),
+        last_error
+    ))
 }
 
 fn build_language_candidates(
@@ -1672,13 +886,9 @@ fn build_fallback_language_candidates(
 
 struct OcrScoreBreakdown {
     total: f64,
-    readable_bonus: f64,
-    script_presence_bonus: f64,
     garbage_penalty: f64,
     script_mismatch_penalty: f64,
-    competing_script_penalty: f64,
     latin_gibberish_penalty: f64,
-    low_confidence_penalty: f64,
 }
 
 fn score_ocr_result_breakdown(
@@ -1689,19 +899,15 @@ fn score_ocr_result_breakdown(
     if text.is_empty() {
         return OcrScoreBreakdown {
             total: -10000.0,
-            readable_bonus: 0.0,
-            script_presence_bonus: 0.0,
             garbage_penalty: 0.0,
             script_mismatch_penalty: 0.0,
-            competing_script_penalty: 0.0,
             latin_gibberish_penalty: 0.0,
-            low_confidence_penalty: 0.0,
         };
     }
 
     let compact_chars = text.chars().filter(|ch| !ch.is_whitespace()).count() as f64;
     let block_bonus = result.blocks.len() as f64 * 4.0;
-    let confidence = result.confidence.clamp(0.0, 100.0);
+    let confidence = result.confidence.unwrap_or_default();
     let confidence_bonus = confidence * 4.0;
     let readable_bonus = text_readability_score(text, language);
     let script_presence_bonus = text_script_presence_bonus(text, language);
@@ -1709,7 +915,7 @@ fn score_ocr_result_breakdown(
     let script_mismatch_penalty = text_script_mismatch_penalty(text, language);
     let competing_script_penalty = text_competing_script_penalty(text, language);
     let latin_gibberish_penalty = text_latin_gibberish_penalty(text);
-    let low_confidence_penalty = if confidence < 70.0 {
+    let low_confidence_penalty = if result.confidence.is_some() && confidence < 70.0 {
         (70.0 - confidence) * 4.0
     } else {
         0.0
@@ -1728,13 +934,9 @@ fn score_ocr_result_breakdown(
 
     OcrScoreBreakdown {
         total,
-        readable_bonus,
-        script_presence_bonus,
         garbage_penalty,
         script_mismatch_penalty,
-        competing_script_penalty,
         latin_gibberish_penalty,
-        low_confidence_penalty,
     }
 }
 
@@ -2221,7 +1423,7 @@ fn should_retry_transformed_image(result: &OcrRecognizeResult, score: f64) -> bo
     let language = OcrLanguage::from_label(&result.language).unwrap_or(OcrLanguage::English);
     let breakdown = score_ocr_result_breakdown(result, language);
     score < 260.0
-        || result.confidence < 72.0
+        || result.confidence.is_some_and(|value| value < 72.0)
         || breakdown.garbage_penalty + breakdown.latin_gibberish_penalty > 160.0
         || breakdown.script_mismatch_penalty > 180.0
 }
@@ -2238,7 +1440,7 @@ fn should_try_fallback_language_candidates(result: &OcrRecognizeResult, score: f
     let language = OcrLanguage::from_label(&result.language).unwrap_or(OcrLanguage::English);
     let breakdown = score_ocr_result_breakdown(result, language);
     score < 180.0
-        || result.confidence < 65.0
+        || result.confidence.is_some_and(|value| value < 65.0)
         || breakdown.garbage_penalty + breakdown.latin_gibberish_penalty > 220.0
         || breakdown.script_mismatch_penalty > 240.0
 }
@@ -2265,7 +1467,9 @@ fn is_final_ocr_result_low_quality(result: &OcrRecognizeResult, score: f64) -> b
         return score < 90.0
             || breakdown.latin_gibberish_penalty > 180.0
             || (score < 180.0 && quality_penalty > 120.0 && !readable_english)
-            || (result.confidence < 45.0 && score < 140.0 && !readable_english);
+            || (result.confidence.is_some_and(|value| value < 45.0)
+                && score < 140.0
+                && !readable_english);
     }
 
     if is_high_confidence_mixed_readable_result(result) {
@@ -2283,7 +1487,7 @@ fn is_high_confidence_mixed_readable_result(result: &OcrRecognizeResult) -> bool
     ) {
         return false;
     }
-    if result.confidence < 86.0 {
+    if result.confidence.is_none_or(|value| value < 86.0) {
         return false;
     }
 
@@ -2422,96 +1626,53 @@ fn split_command_args(input: &str) -> Vec<String> {
     args
 }
 
-fn run_sidecar_attempt(sidecar: &Path, attempt: &SidecarAttempt) -> Result<String, String> {
+fn run_sidecar_attempt(
+    sidecar: &Path,
+    attempt: &SidecarAttempt,
+    run: &OcrRun,
+) -> Result<String, String> {
     let mut command = Command::new(sidecar);
-    command.args(&attempt.args);
-    command.creation_flags(0x08000000);
-
-    if let Some(sidecar_dir) = sidecar.parent() {
-        command.current_dir(sidecar_dir);
+    command
+        .args(&attempt.args)
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped());
+    if let Some(dir) = sidecar.parent() {
+        command.current_dir(dir);
     }
-
-    let output = command.output().map_err(|e| format!("启动失败: {}", e))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-
-    if output.status.success() {
-        if !stderr.is_empty() {
-            log::debug!("RapidOCR sidecar stderr [{}]: {}", attempt.label, stderr);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("启动失败: {}", error))?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    // Drain the pipe while polling so large OCR results cannot deadlock the process.
+    let reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let status = loop {
+        if let Err(error) = run.check() {
+            break Err(error);
         }
-        Ok(stdout)
-    } else {
-        let detail = if stderr.is_empty() {
-            format!("退出码 {:?}", output.status.code())
-        } else {
-            stderr
-        };
-        Err(detail)
-    }
-}
-
-fn ocr_diagnostic_log_path(app_handle: &tauri::AppHandle) -> PathBuf {
-    app_handle
-        .path()
-        .app_log_dir()
-        .unwrap_or_else(|_| env::temp_dir())
-        .join("ocr-diagnostic.log")
-}
-
-fn append_ocr_log(log_path: &Path, source: &str, message: &str, data: Option<&str>) {
-    if let Err(error) = write_ocr_diagnostic_log(log_path, source, message, data) {
-        log::warn!("写入 OCR 诊断日志失败 {}: {}", log_path.display(), error);
-    }
-}
-
-fn write_ocr_diagnostic_log(
-    log_path: &Path,
-    source: &str,
-    message: &str,
-    data: Option<&str>,
-) -> Result<(), String> {
-    if let Some(parent) = log_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建 OCR 日志目录失败: {}", e))?;
-    }
-
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)
-        .map_err(|e| format!("打开 OCR 日志失败: {}", e))?;
-
-    let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
-    writeln!(file, "[{}] [{}] {}", timestamp, source, message)
-        .map_err(|e| format!("写入 OCR 日志失败: {}", e))?;
-
-    if let Some(data) = data.filter(|value| !value.trim().is_empty()) {
-        for line in data.lines() {
-            writeln!(file, "    {}", line).map_err(|e| format!("写入 OCR 日志失败: {}", e))?;
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => thread::sleep(Duration::from_millis(35)),
+            Err(error) => break Err(format!("读取 OCR 进程状态失败: {}", error)),
         }
+    };
+    if status.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
-
-    Ok(())
-}
-
-fn format_args_for_log(args: &[OsString]) -> String {
-    args.iter()
-        .map(|arg| arg.to_string_lossy().to_string())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn preview_for_log(value: &str, max_chars: usize) -> String {
-    let mut preview = value
-        .replace('\r', "\\r")
-        .replace('\n', "\\n")
-        .chars()
-        .take(max_chars)
-        .collect::<String>();
-    if value.chars().count() > max_chars {
-        preview.push_str("...");
+    let bytes = reader
+        .join()
+        .map_err(|_| "读取 OCR 结果失败")?
+        .map_err(|error| format!("读取 OCR 结果失败: {}", error))?;
+    let status = status?;
+    if !status.success() {
+        return Err(format!("退出码 {:?}", status.code()));
     }
-    preview
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn looks_like_cli_help(output: &str) -> bool {
@@ -2524,13 +1685,23 @@ fn looks_like_cli_help(output: &str) -> bool {
 
 fn parse_rapidocr_output(stdout: &str) -> Result<OcrRecognizeResult, String> {
     if let Some(value) = extract_json_value(stdout) {
+        if let Some(code) = value.get("code").and_then(Value::as_i64) {
+            match code {
+                100 => {}
+                101 => return Ok(parse_rapidocr_json(&Value::Null)),
+                other => return Err(format!("RapidOCR 返回错误码 {}", other)),
+            }
+        }
         return Ok(parse_rapidocr_json(&value));
+    }
+    if looks_like_cli_help(stdout) {
+        return Err("RapidOCR 返回了命令帮助".into());
     }
 
     Ok(OcrRecognizeResult {
         full_text: stdout.to_string(),
         text: stdout.to_string(),
-        confidence: 0.0,
+        confidence: None,
         blocks: Vec::new(),
         engine: "rapidocr".to_string(),
         language: "unknown".to_string(),
@@ -2552,19 +1723,18 @@ fn extract_json_value(stdout: &str) -> Option<Value> {
         }
     }
 
-    let starts = stdout
-        .char_indices()
-        .filter_map(|(index, ch)| matches!(ch, '{' | '[').then_some((index, ch)));
-    for (start, ch) in starts {
-        let end_char = if ch == '{' { '}' } else { ']' };
-        for (end, _) in stdout.char_indices().rev().filter(|(_, c)| *c == end_char) {
-            if end <= start {
-                continue;
-            }
-            let candidate = &stdout[start..=end];
-            if let Ok(value) = serde_json::from_str::<Value>(candidate) {
-                return Some(value);
-            }
+    // Some sidecars prefix pretty-printed JSON with diagnostics. Stream exactly
+    // one object from a candidate line; scanning every pair of braces is quadratic.
+    for (index, _) in stdout
+        .match_indices(['{', '['])
+        .filter(|(i, _)| *i == 0 || stdout.as_bytes()[i - 1] == b'\n')
+        .take(16)
+    {
+        if let Some(Ok(value)) = serde_json::Deserializer::from_str(&stdout[index..])
+            .into_iter::<Value>()
+            .next()
+        {
+            return Some(value);
         }
     }
 
@@ -2583,7 +1753,7 @@ fn parse_rapidocr_json(value: &Value) -> OcrRecognizeResult {
     let full_text = find_text_value(value)
         .filter(|text| !text.trim().is_empty())
         .unwrap_or(text_from_blocks);
-    let confidence = find_confidence_value(value).unwrap_or_else(|| average_confidence(&blocks));
+    let confidence = find_confidence_value(value).or_else(|| average_confidence(&blocks));
 
     OcrRecognizeResult {
         full_text: full_text.clone(),
@@ -2602,13 +1772,12 @@ fn parse_blocks(value: &Value) -> Vec<OcrTextBlock> {
 }
 
 fn collect_blocks(value: &Value, blocks: &mut Vec<OcrTextBlock>) {
-    if let Some(block) = parse_single_block(value) {
-        blocks.push(block);
-        return;
-    }
-
     match value {
         Value::Array(items) => {
+            if let Some(block) = parse_tuple_block(items) {
+                blocks.push(block);
+                return;
+            }
             for item in items {
                 collect_blocks(item, blocks);
             }
@@ -2618,6 +1787,7 @@ fn collect_blocks(value: &Value, blocks: &mut Vec<OcrTextBlock>) {
                 return;
             }
 
+            let before = blocks.len();
             for key in [
                 "blocks",
                 "results",
@@ -2632,7 +1802,13 @@ fn collect_blocks(value: &Value, blocks: &mut Vec<OcrTextBlock>) {
             ] {
                 if let Some(nested) = map.get(key) {
                     collect_blocks(nested, blocks);
+                    if blocks.len() > before {
+                        return;
+                    }
                 }
+            }
+            if let Some(block) = parse_single_block(value) {
+                blocks.push(block);
             }
         }
         _ => {}
@@ -2650,18 +1826,17 @@ fn collect_split_rapidocr_arrays(value: &Value, blocks: &mut Vec<OcrTextBlock>) 
     let scores = get_first_array(value, &["rec_scores", "scores", "confs", "confidences"]);
 
     for (index, text_value) in texts.iter().enumerate() {
-        let Some(text) = text_value.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(text) = text_value.as_str().filter(|s| !s.trim().is_empty()) else {
             continue;
         };
         let rect = boxes
             .and_then(|items| items.get(index))
             .and_then(parse_rect_value)
-            .unwrap_or((0.0, blocks.len() as f64 * 24.0, 0.0, 0.0));
+            .unwrap_or((0.0, 0.0, 0.0, 0.0));
         let confidence = scores
             .and_then(|items| items.get(index))
             .and_then(Value::as_f64)
-            .map(normalize_confidence)
-            .unwrap_or(0.0);
+            .and_then(normalize_confidence);
 
         blocks.push(make_block(text.to_string(), rect, confidence));
     }
@@ -2687,10 +1862,8 @@ fn parse_single_block(value: &Value) -> Option<OcrTextBlock> {
                     "value",
                     "content",
                 ],
-            )?
-            .trim()
-            .to_string();
-            if text.is_empty() {
+            )?;
+            if text.trim().is_empty() {
                 return None;
             }
 
@@ -2703,12 +1876,10 @@ fn parse_single_block(value: &Value) -> Option<OcrTextBlock> {
             .unwrap_or((0.0, 0.0, 0.0, 0.0));
             let confidence =
                 get_number_field(value, &["confidence", "score", "prob", "rec_score", "conf"])
-                    .map(normalize_confidence)
-                    .unwrap_or(0.0);
+                    .and_then(normalize_confidence);
 
             Some(make_block(text, rect, confidence))
         }
-        Value::Array(items) => parse_tuple_block(items),
         _ => None,
     }
 }
@@ -2717,8 +1888,7 @@ fn parse_tuple_block(items: &[Value]) -> Option<OcrTextBlock> {
     let text = items
         .iter()
         .find_map(Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())?
+        .filter(|text| !text.trim().is_empty())?
         .to_string();
     let rect = items
         .iter()
@@ -2727,13 +1897,12 @@ fn parse_tuple_block(items: &[Value]) -> Option<OcrTextBlock> {
     let confidence = items
         .iter()
         .find_map(Value::as_f64)
-        .map(normalize_confidence)
-        .unwrap_or(0.0);
+        .and_then(normalize_confidence);
 
     Some(make_block(text, rect, confidence))
 }
 
-fn make_block(text: String, rect: (f64, f64, f64, f64), confidence: f64) -> OcrTextBlock {
+fn make_block(text: String, rect: (f64, f64, f64, f64), confidence: Option<f64>) -> OcrTextBlock {
     let (_, _, _, height) = rect;
     OcrTextBlock {
         text,
@@ -2872,23 +2041,23 @@ fn find_text_value(value: &Value) -> Option<String> {
 
 fn find_confidence_value(value: &Value) -> Option<f64> {
     get_number_field(value, &["confidence", "score", "prob", "rec_score", "conf"])
-        .map(normalize_confidence)
+        .and_then(normalize_confidence)
 }
 
-fn normalize_confidence(confidence: f64) -> f64 {
-    if confidence.is_nan() {
-        0.0
-    } else if (0.0..=1.0).contains(&confidence) {
-        confidence * 100.0
+fn normalize_confidence(confidence: f64) -> Option<f64> {
+    if (0.0..=1.0).contains(&confidence) {
+        Some(confidence * 100.0)
+    } else if (1.0..=100.0).contains(&confidence) {
+        Some(confidence)
     } else {
-        confidence.clamp(0.0, 100.0)
+        None
     }
 }
 
-fn average_confidence(blocks: &[OcrTextBlock]) -> f64 {
-    if blocks.is_empty() {
-        return 0.0;
-    }
-
-    blocks.iter().map(|block| block.confidence).sum::<f64>() / blocks.len() as f64
+fn average_confidence(blocks: &[OcrTextBlock]) -> Option<f64> {
+    let (sum, count) = blocks
+        .iter()
+        .filter_map(|block| block.confidence)
+        .fold((0.0, 0), |(sum, count), score| (sum + score, count + 1));
+    (count > 0).then(|| sum / f64::from(count))
 }

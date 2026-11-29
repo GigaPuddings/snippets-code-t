@@ -6,6 +6,7 @@ export interface ScreenshotToolPreferences {
   currentStyle: AnnotationStyle & { opacity: number };
   textSize: number;
   mosaicSize: number;
+  mosaicMode: 'solid' | 'pixelate';
   selectionCornerRadius: number;
 }
 
@@ -13,6 +14,7 @@ export const defaultToolPreferences = (): ScreenshotToolPreferences => ({
   currentStyle: { color: '#ff4444', lineWidth: 3, opacity: 1 },
   textSize: 16,
   mosaicSize: 8,
+  mosaicMode: 'pixelate',
   selectionCornerRadius: 0
 });
 
@@ -55,6 +57,7 @@ export function loadToolPreferences(): ScreenshotToolPreferences {
         )
       },
       textSize: numberInRange(saved.textSize, defaults.textSize, 8, 96),
+      mosaicMode: saved.mosaicMode === 'solid' ? 'solid' : 'pixelate',
       mosaicSize: numberInRange(saved.mosaicSize, defaults.mosaicSize, 1, 64),
       selectionCornerRadius: numberInRange(
         saved.selectionCornerRadius,

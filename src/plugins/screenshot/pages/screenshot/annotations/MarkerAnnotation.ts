@@ -25,6 +25,8 @@ export const getMarkerTextOrigin = (
 };
 
 export class MarkerAnnotation extends BaseAnnotation {
+  private textMetrics?: { text: string; fontSize: number; width: number };
+
   constructor(
     position: Point,
     markerNumber: number,
@@ -51,10 +53,6 @@ export class MarkerAnnotation extends BaseAnnotation {
     this.drawMarker(context.ctx, 1, { x: 0, y: 0 });
   }
 
-  drawWhileEditing(context: DrawingContext): void {
-    this.drawMarker(context.ctx, 1, { x: 0, y: 0 }, false);
-  }
-
   drawToScreenshot(context: DrawingContext): void {
     this.drawMarker(context.ctx, context.scale, context.offset);
   }
@@ -62,8 +60,7 @@ export class MarkerAnnotation extends BaseAnnotation {
   private drawMarker(
     ctx: CanvasRenderingContext2D,
     scale: number,
-    offset: Point,
-    showDescription = true
+    offset: Point
   ): void {
     const position = this.data.points[0];
     if (!position) return;
@@ -73,7 +70,7 @@ export class MarkerAnnotation extends BaseAnnotation {
       getMarkerRadius(this.data.fontSize || DEFAULT_FONT_SIZE) * scale;
     const centerX = position.x * scale - offset.x;
     const centerY = position.y * scale - offset.y;
-    const text = showDescription ? this.data.text?.trim() : undefined;
+    const text = this.data.text?.trim();
 
     ctx.save();
     this.applyOpacity(ctx);
@@ -133,7 +130,8 @@ export class MarkerAnnotation extends BaseAnnotation {
     ctx.fillText(
       String(this.data.markerNumber || 1),
       centerX,
-      centerY + scale * 0.5
+      centerY + scale * 0.5,
+      radius * 1.7
     );
   }
 
@@ -165,13 +163,24 @@ export class MarkerAnnotation extends BaseAnnotation {
     let right = position.x + radius;
 
     if (text) {
-      const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.font = `${fontSize}px ${TEXT_FONT_FAMILY}`;
+      if (
+        this.textMetrics?.text !== text ||
+        this.textMetrics.fontSize !== fontSize
+      ) {
+        const ctx = document.createElement('canvas').getContext('2d');
+        if (ctx) {
+          ctx.font = `${fontSize}px ${TEXT_FONT_FAMILY}`;
+          this.textMetrics = {
+            text,
+            fontSize,
+            width: ctx.measureText(text).width
+          };
+        }
+      }
+      if (this.textMetrics) {
         right =
           getMarkerTextOrigin(position, fontSize).x +
-          ctx.measureText(text).width +
+          this.textMetrics.width +
           4;
       }
     }

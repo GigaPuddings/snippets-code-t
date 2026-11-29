@@ -12,10 +12,18 @@ export class MosaicAnnotation extends BaseAnnotation {
   private static helperCanvas: HTMLCanvasElement | null = null;
   private static helperCtx: CanvasRenderingContext2D | null = null;
 
+  static releaseCanvas(): void {
+    if (this.helperCanvas)
+      this.helperCanvas.width = this.helperCanvas.height = 0;
+    this.helperCanvas = null;
+    this.helperCtx = null;
+  }
+
   constructor(
     startPoint: Point,
     style: AnnotationStyle,
-    mosaicSize: number = 8 // 马赛克块大小，默认保持清晰的像素块效果
+    mosaicSize: number = 8,
+    mosaicMode: 'pixelate' | 'solid' = 'pixelate'
   ) {
     super({
       id: Math.random().toString(36).substr(2, 9),
@@ -23,6 +31,7 @@ export class MosaicAnnotation extends BaseAnnotation {
       points: [startPoint],
       style,
       mosaicSize,
+      mosaicMode,
       mosaicColor: 'transparent' // 真实马赛克不需要颜色，颜色源自底图
     });
   }
@@ -51,20 +60,54 @@ export class MosaicAnnotation extends BaseAnnotation {
 
   draw(context: DrawingContext): void {
     if (this.data.points.length === 0) return;
-    const { ctx, bounds } = context;
-    this.renderRealMosaic(
-      ctx,
-      window.devicePixelRatio || 1,
-      { x: 0, y: 0 },
-      bounds
-    );
+    const preview = {
+      ...context,
+      scale: window.devicePixelRatio || 1,
+      offset: { x: 0, y: 0 }
+    };
+    try {
+      this.drawToScreenshot(preview);
+    } catch {
+      // A failed preview readback must never reveal the region the user marked.
+      this.drawOpaqueMask(preview);
+    }
   }
 
   drawToScreenshot(context: DrawingContext): void {
     if (this.data.points.length === 0) return;
+    if (this.data.mosaicMode === 'solid') {
+      this.drawOpaqueMask(context);
+      return;
+    }
+    this.renderRealMosaic(
+      context.ctx,
+      context.scale,
+      context.offset,
+      context.bounds
+    );
+  }
 
-    const { ctx, scale, offset, bounds } = context;
-    this.renderRealMosaic(ctx, scale, offset, bounds);
+  drawOpaqueMask({ ctx, scale, offset, bounds }: DrawingContext): void {
+    ctx.save();
+    try {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.beginPath();
+      ctx.rect(
+        bounds.x * scale - offset.x,
+        bounds.y * scale - offset.y,
+        bounds.width * scale,
+        bounds.height * scale
+      );
+      ctx.clip();
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = ctx.fillStyle = '#202020';
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.lineWidth = Math.max((this.data.mosaicSize || 8) * 3, 24) * scale + 2;
+      this.drawPathPhysical(ctx, scale, offset, 0, 0);
+    } finally {
+      ctx.restore();
+    }
   }
 
   /**
@@ -121,23 +164,15 @@ export class MosaicAnnotation extends BaseAnnotation {
 
     const srcX = Math.max(0, physicalX);
     const srcY = Math.max(0, physicalY);
-    const srcWidth = Math.min(physicalWidth, canvasWidth - srcX);
-    const srcHeight = Math.min(physicalHeight, canvasHeight - srcY);
+    const srcWidth = Math.min(physicalX + physicalWidth, canvasWidth) - srcX;
+    const srcHeight = Math.min(physicalY + physicalHeight, canvasHeight) - srcY;
 
     if (srcWidth <= 0 || srcHeight <= 0) return;
 
     // 7. 从主画布获取像素数据
-    let imageData: ImageData;
-    try {
-      // 保存当前变换，重置后获取像素
-      ctx.save();
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      imageData = ctx.getImageData(srcX, srcY, srcWidth, srcHeight);
-      ctx.restore();
-    } catch (e) {
-      return;
-    }
-
+    // getImageData uses physical pixels regardless of the current transform.
+    // Propagate readback errors so no partial export can succeed.
+    const imageData = ctx.getImageData(srcX, srcY, srcWidth, srcHeight);
     const data = imageData.data;
 
     // 8. 对齐到全局网格

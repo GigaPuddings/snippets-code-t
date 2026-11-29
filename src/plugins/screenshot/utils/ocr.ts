@@ -1,8 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
-import { logger, ocrDiagnosticLogger } from '@/utils/logger';
+import { logger } from '@/utils/logger';
 import { detectLanguage } from '@/utils/text';
 
 export interface OcrTextBlock {
+  id: string;
   text: string;
   x: number;
   y: number;
@@ -11,7 +12,7 @@ export interface OcrTextBlock {
   fontSize: number;
   lineHeight: number;
   angle: number;
-  confidence: number;
+  confidence: number | null;
 }
 
 export interface OcrResult {
@@ -19,7 +20,7 @@ export interface OcrResult {
   full_text: string;
   text: string;
   language: string;
-  confidence: number;
+  confidence: number | null;
   engine: string;
 }
 
@@ -69,21 +70,25 @@ export function sortOcrTextBlocksByReadingOrder(
   );
 }
 
-async function canvasToDataUrl(canvas: HTMLCanvasElement): Promise<string> {
-  return canvas.toDataURL('image/png');
-}
-
 /**
  * 直接从 base64 图片数据调用 RapidOCR，返回带 bbox 的文字块。
  * 用于 Pin 窗口的透明文字选择层（参考 Umi-OCR 的实现方式）。
  */
 export async function recognizeFromImageData(
   imageData: string,
-  language: string = 'auto'
+  language: string = 'auto',
+  signal?: AbortSignal
 ): Promise<OcrResult> {
+  signal?.throwIfAborted();
+  const requestId = crypto.randomUUID();
+  const cancel = () => {
+    // Legacy hosts still discard late results via the caller's abort signal.
+    void invoke('cancel_screenshot_ocr', { requestId }).catch(() => {});
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
   const startedAt = Date.now();
 
-  ocrDiagnosticLogger.log('[RapidOCR] recognizeFromImageData start', {
+  logger.debug('[RapidOCR] recognizeFromImageData start', {
     imageDataLength: imageData.length,
     language
   });
@@ -93,11 +98,13 @@ export async function recognizeFromImageData(
       'recognize_text_from_image',
       {
         imageData,
+        requestId,
         engine: 'rapidocr',
         language
       }
     );
 
+    signal?.throwIfAborted();
     const blocks = normalizeBlocks(rawResult.blocks);
     const fullText =
       (typeof rawResult.full_text === 'string' && rawResult.full_text) ||
@@ -111,31 +118,31 @@ export async function recognizeFromImageData(
       language:
         (typeof rawResult.language === 'string' && rawResult.language) ||
         detectLanguage(fullText),
-      confidence: Number(rawResult.confidence || 0),
+      confidence: readConfidence(rawResult.confidence),
       engine:
         typeof rawResult.engine === 'string' ? rawResult.engine : 'rapidocr'
     };
 
-    ocrDiagnosticLogger.log('[RapidOCR] recognizeFromImageData success', {
+    logger.debug('[RapidOCR] recognizeFromImageData success', {
       durationMs: Date.now() - startedAt,
       confidence: result.confidence,
       blocks: result.blocks.length,
-      textLength: result.full_text.trim().length,
-      textPreview: result.full_text.trim().slice(0, 300)
+      textLength: result.full_text.length
     });
 
     return result;
   } catch (error) {
-    logger.error('[OCR] RapidOCR recognizeFromImageData failed', error);
-    ocrDiagnosticLogger.log('[RapidOCR] recognizeFromImageData failed', {
-      durationMs: Date.now() - startedAt,
-      error:
-        error instanceof Error
-          ? `${error.name}: ${error.message}`
-          : String(error)
+    logger.debug('[RapidOCR] recognizeFromImageData failed', {
+      durationMs: Date.now() - startedAt
     });
     throw error;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
   }
+}
+
+function readConfidence(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 function normalizeBlocks(blocks: unknown): OcrTextBlock[] {
@@ -144,7 +151,7 @@ function normalizeBlocks(blocks: unknown): OcrTextBlock[] {
   }
 
   return blocks
-    .map((block) => {
+    .map((block, index) => {
       if (!block || typeof block !== 'object') {
         return null;
       }
@@ -156,6 +163,7 @@ function normalizeBlocks(blocks: unknown): OcrTextBlock[] {
       }
 
       return {
+        id: `rapidocr-${index}`,
         text,
         x: Number(candidate.x || 0),
         y: Number(candidate.y || 0),
@@ -164,71 +172,18 @@ function normalizeBlocks(blocks: unknown): OcrTextBlock[] {
         fontSize: Number(candidate.fontSize || 0),
         lineHeight: Number(candidate.lineHeight || 0),
         angle: Number(candidate.angle || 0),
-        confidence: Number(candidate.confidence || 0)
+        confidence: readConfidence(candidate.confidence)
       };
     })
     .filter((block): block is OcrTextBlock => Boolean(block));
 }
 
 export async function recognizeFromCanvas(
-  canvas: HTMLCanvasElement
+  canvas: HTMLCanvasElement,
+  signal?: AbortSignal
 ): Promise<OcrResult> {
-  const startedAt = Date.now();
-  const imageData = await canvasToDataUrl(canvas);
-
-  ocrDiagnosticLogger.log('[RapidOCR] recognizeFromCanvas start', {
-    width: canvas.width,
-    height: canvas.height
-  });
-
-  try {
-    const rawResult = await invoke<Record<string, unknown>>(
-      'recognize_text_from_image',
-      {
-        imageData,
-        engine: 'rapidocr',
-        language: 'auto'
-      }
-    );
-
-    const blocks = normalizeBlocks(rawResult.blocks);
-    const fullText =
-      (typeof rawResult.full_text === 'string' && rawResult.full_text) ||
-      (typeof rawResult.text === 'string' && rawResult.text) ||
-      blocks.map((block) => block.text).join('\n');
-
-    const result: OcrResult = {
-      blocks,
-      full_text: fullText,
-      text: fullText,
-      language:
-        (typeof rawResult.language === 'string' && rawResult.language) ||
-        detectLanguage(fullText),
-      confidence: Number(rawResult.confidence || 0),
-      engine:
-        typeof rawResult.engine === 'string' ? rawResult.engine : 'rapidocr'
-    };
-
-    ocrDiagnosticLogger.log('[RapidOCR] recognizeFromCanvas success', {
-      durationMs: Date.now() - startedAt,
-      confidence: result.confidence,
-      blocks: result.blocks.length,
-      textLength: result.full_text.trim().length,
-      textPreview: result.full_text.trim().slice(0, 300)
-    });
-
-    return result;
-  } catch (error) {
-    logger.error('[OCR] RapidOCR recognizeFromCanvas failed', error);
-    ocrDiagnosticLogger.log('[RapidOCR] recognizeFromCanvas failed', {
-      durationMs: Date.now() - startedAt,
-      error:
-        error instanceof Error
-          ? `${error.name}: ${error.message}`
-          : String(error)
-    });
-    throw error;
-  }
+  signal?.throwIfAborted();
+  return recognizeFromImageData(canvas.toDataURL('image/png'), 'auto', signal);
 }
 
 export async function warmupOcr(): Promise<void> {

@@ -80,7 +80,9 @@ export class TextAnnotation extends BaseAnnotation {
     const textX = origin.x * scale - offset.x;
     const textY = origin.y * scale - offset.y;
 
-    ctx.fillText(this.data.text!, textX, textY);
+    this.data.text!.split('\n').forEach((line, index) => {
+      ctx.fillText(line, textX, textY + index * fontSize * 1.25);
+    });
     ctx.restore();
   }
 
@@ -107,7 +109,12 @@ export class TextAnnotation extends BaseAnnotation {
       const tempCtx = document.createElement('canvas').getContext('2d');
       if (!tempCtx) return null;
       tempCtx.font = `${fontSize}px ${TEXT_FONT_FAMILY}`;
-      this.measuredTextWidth = tempCtx.measureText(this.data.text).width;
+      this.measuredTextWidth = this.data.text
+        .split('\n')
+        .reduce(
+          (width, line) => Math.max(width, tempCtx.measureText(line).width),
+          0
+        );
       this.measuredTextKey = key;
     }
 
@@ -117,57 +124,34 @@ export class TextAnnotation extends BaseAnnotation {
       x: textX,
       y: textY,
       width: this.measuredTextWidth,
-      height: fontSize
+      height: fontSize * (1 + (this.data.text.split('\n').length - 1) * 1.25)
     };
   }
 
   drawSelection(context: DrawingContext): void {
-    if (!this.data.text || this.data.points.length === 0) return;
-
-    const { ctx, scale, offset } = context;
-    const position = this.data.points[0];
-    const fontSize = (this.data.fontSize || 16) * scale;
-
-    const origin = getTextOrigin(position);
-    const textX = origin.x * scale - offset.x;
-    const textY = origin.y * scale - offset.y;
-
-    // 计算文字宽度
-    ctx.save();
-    ctx.font = `${fontSize}px ${TEXT_FONT_FAMILY}`;
-    const textMetrics = ctx.measureText(this.data.text);
-    const textWidth = textMetrics.width;
-
-    // 绘制选择框
-    ctx.setLineDash([2, 2]);
-    ctx.strokeStyle = '#3b82f6';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(textX, textY, textWidth, fontSize);
-    ctx.restore();
+    this.drawOutline(context, true);
   }
 
   drawHover(context: DrawingContext): void {
-    if (!this.data.text || this.data.points.length === 0) return;
+    this.drawOutline(context, false);
+  }
 
-    const { ctx, scale, offset } = context;
-    const position = this.data.points[0];
-    const fontSize = (this.data.fontSize || 16) * scale;
-
-    const origin = getTextOrigin(position);
-    const textX = origin.x * scale - offset.x;
-    const textY = origin.y * scale - offset.y;
-
-    // 计算文字宽度
+  private drawOutline(
+    { ctx, scale, offset }: DrawingContext,
+    selected: boolean
+  ): void {
+    const bounds = this.getBounds();
+    if (!bounds) return;
     ctx.save();
-    ctx.font = `${fontSize}px ${TEXT_FONT_FAMILY}`;
-    const textMetrics = ctx.measureText(this.data.text);
-    const textWidth = textMetrics.width;
-
-    // 绘制悬停框
+    if (selected) ctx.setLineDash([2, 2]);
     ctx.strokeStyle = '#3b82f6';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([4, 4]);
-    ctx.strokeRect(textX, textY, textWidth, fontSize);
+    ctx.lineWidth = selected ? 1 : 2;
+    ctx.strokeRect(
+      bounds.x * scale - offset.x,
+      bounds.y * scale - offset.y,
+      bounds.width * scale,
+      bounds.height * scale
+    );
     ctx.restore();
   }
 

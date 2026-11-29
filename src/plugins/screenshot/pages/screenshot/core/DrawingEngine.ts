@@ -1,9 +1,11 @@
+import i18n from '@/i18n';
 import { BaseAnnotation } from './BaseAnnotation';
 import {
   DrawingContext,
   Rect,
   CoordinateTransform,
-  ColorPickerState
+  ColorPickerState,
+  AnnotationData
 } from './types';
 import { clampCornerRadius, getRectCenter } from '../utils/geometry';
 import { isValidRect } from '../utils/validation';
@@ -165,10 +167,7 @@ export class DrawingEngine {
     const context = this.createDrawingContext(selectionBounds);
 
     annotations.forEach((annotation) => {
-      if (annotation === editingAnnotation) {
-        annotation.drawWhileEditing?.(context);
-        return;
-      }
+      if (annotation === editingAnnotation) return;
       const data = annotation.getData();
 
       // 绘制标注本体
@@ -190,6 +189,36 @@ export class DrawingEngine {
   drawCurrentAnnotation(annotation: BaseAnnotation, selectionBounds?: Rect) {
     const context = this.createDrawingContext(selectionBounds);
     annotation.draw(context);
+  }
+
+  drawShapeDimensions(shape: AnnotationData): void {
+    const [start, end] = shape.points;
+    if (!end || !['rectangle', 'ellipse', 'line', 'arrow'].includes(shape.type))
+      return;
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const label =
+      shape.type === 'line' || shape.type === 'arrow'
+        ? `${Math.round(Math.hypot(dx, dy))} px · ${Math.round((Math.atan2(-dy, dx) * 180) / Math.PI)}°`
+        : `${Math.round(Math.abs(dx))} × ${Math.round(Math.abs(dy))} px`;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.font = '12px "Segoe UI", sans-serif';
+    const width = ctx.measureText(label).width + 12;
+    const x = Math.max(
+      0,
+      Math.min(end.x + 10, this.canvas.clientWidth - width)
+    );
+    const y = Math.max(0, Math.min(end.y + 10, this.canvas.clientHeight - 22));
+    ctx.fillStyle = 'rgba(20, 24, 31, 0.86)';
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, 21, 4);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(label, x + 6, y + 10);
+    ctx.restore();
   }
 
   // 创建绘制上下文
@@ -280,6 +309,33 @@ export class DrawingEngine {
     }
   }
 
+  private pickerTheme?: {
+    dark: boolean;
+    background: string;
+    text: string;
+    muted: string;
+    border: string;
+    success: string;
+  };
+
+  private getPickerTheme() {
+    const dark = document.documentElement.classList.contains('dark');
+    if (!this.pickerTheme || this.pickerTheme.dark !== dark) {
+      const styles = getComputedStyle(this.canvas);
+      const color = (name: string, fallback: string) =>
+        styles.getPropertyValue(name).trim() || fallback;
+      this.pickerTheme = {
+        dark,
+        background: color('--search-card-bg', dark ? '#252525' : '#fafafa'),
+        text: color('--workspace-nav-heading', dark ? '#f0f3f2' : '#202322'),
+        muted: color('--workspace-nav-muted', dark ? '#989f9c' : '#747b78'),
+        border: color('--search-border-color', dark ? '#434343' : '#dedede'),
+        success: color('--el-color-success', '#15803d')
+      };
+    }
+    return this.pickerTheme;
+  }
+
   // 绘制取色器
   drawColorPicker(state: ColorPickerState, selectionBounds: Rect) {
     if (!state.isActive || !state.isVisible) return;
@@ -292,7 +348,8 @@ export class DrawingEngine {
       zoomFactor,
       isCopied
     } = state;
-    const uiWidth = 156;
+    const theme = this.getPickerTheme();
+    const uiWidth = showFormat === 'rgb' ? 192 : 156;
     const uiHeight = 188;
     const margin = 18;
     let uiX = mousePosition.x + margin;
@@ -312,11 +369,13 @@ export class DrawingEngine {
       uiY = selectionBounds.y + margin;
     }
 
+    uiX = Math.max(0, Math.min(uiX, this.canvas.clientWidth - uiWidth));
+    uiY = Math.max(0, Math.min(uiY, this.canvas.clientHeight - uiHeight));
     this.ctx.save();
 
     // 绘制UI容器
-    this.ctx.fillStyle = 'rgba(250, 250, 250, 0.96)';
-    this.ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
+    this.ctx.fillStyle = theme.background;
+    this.ctx.strokeStyle = theme.border;
     this.ctx.lineWidth = 1;
     this.ctx.shadowColor = 'rgba(0, 0, 0, 0.24)';
     this.ctx.shadowBlur = 18;
@@ -409,7 +468,6 @@ export class DrawingEngine {
     this.ctx.strokeRect(boxX, boxY, pixelSize, pixelSize);
 
     // 绘制颜色和文本信息
-    this.ctx.fillStyle = '#333';
     this.ctx.font = '12px "SF Mono", "Consolas", "Monaco", monospace';
     let textY = previewY + previewSize + 22;
 
@@ -421,18 +479,18 @@ export class DrawingEngine {
       this.ctx.strokeRect(uiX + 16, textY - 14, 20, 20);
 
       // 颜色值
-      this.ctx.fillStyle = '#111827';
+      this.ctx.fillStyle = theme.text;
       this.ctx.font = '12px "SF Mono", "Consolas", "Monaco", monospace';
       const colorText =
         showFormat === 'hex'
           ? colorInfo.hex
-          : `${colorInfo.rgb.r}, ${colorInfo.rgb.g}, ${colorInfo.rgb.b}`;
+          : `rgb(${colorInfo.rgb.r}, ${colorInfo.rgb.g}, ${colorInfo.rgb.b})`;
       this.ctx.fillText(colorText, uiX + 44, textY);
       textY += 19;
     }
 
     // 坐标
-    this.ctx.fillStyle = '#6b7280';
+    this.ctx.fillStyle = theme.muted;
     this.ctx.font = '12px Arial';
     this.ctx.fillText(
       `X: ${Math.round(mousePosition.x)}, Y: ${Math.round(mousePosition.y)}`,
@@ -443,8 +501,15 @@ export class DrawingEngine {
 
     // 提示
     this.ctx.font = '12px Arial';
-    const helpText = isCopied ? '已复制!' : 'Q:复制 Shift:切换';
-    this.ctx.fillStyle = isCopied ? '#059669' : '#8b8f98';
+    const zh = i18n.global.locale.value.startsWith('zh');
+    const helpText = isCopied
+      ? zh
+        ? '已复制'
+        : 'Copied'
+      : zh
+        ? 'Q 复制 · Shift 切换'
+        : 'Q Copy · Shift Format';
+    this.ctx.fillStyle = isCopied ? theme.success : theme.muted;
     this.ctx.fillText(helpText, uiX + 16, textY);
 
     this.ctx.restore();

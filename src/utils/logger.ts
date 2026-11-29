@@ -41,12 +41,3 @@ export const logger = {
     }
   }
 };
-
-export const ocrDiagnosticLogger = {
-  log: (message: string, data?: unknown) => {
-    invoke('append_ocr_diagnostic_log', {
-      message,
-      data: data === undefined ? null : stringifyDiagnosticValue(data)
-    }).catch(() => {});
-  }
-};

@@ -20,6 +20,7 @@ export class AnnotationFactory {
       fontSize?: number;
       markerNumber?: number;
       mosaicSize?: number;
+      mosaicMode?: 'solid' | 'pixelate';
     } = {}
   ): BaseAnnotation | null {
     switch (type) {
@@ -56,7 +57,12 @@ export class AnnotationFactory {
         );
 
       case ToolType.Mosaic:
-        return new MosaicAnnotation(startPoint, style, options.mosaicSize || 8);
+        return new MosaicAnnotation(
+          startPoint,
+          style,
+          options.mosaicSize || 8,
+          options.mosaicMode
+        );
 
       default:
         return null;
@@ -74,7 +80,8 @@ export class AnnotationFactory {
       text: data.text,
       fontSize: data.fontSize,
       markerNumber: data.markerNumber,
-      mosaicSize: data.mosaicSize
+      mosaicSize: data.mosaicSize,
+      mosaicMode: data.mosaicMode
     });
 
     if (annotation) {
@@ -118,6 +125,7 @@ export class AnnotationFactory {
       toolType !== ToolType.Select &&
       toolType !== ToolType.ColorPicker &&
       toolType !== ToolType.Ocr &&
+      toolType !== ToolType.Translate &&
       toolType !== ToolType.Pin
     );
   }

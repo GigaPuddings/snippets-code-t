@@ -1,12 +1,17 @@
 import type { OcrTextBlock, Rect } from './types';
 
-export interface ParagraphBlock {
+export interface TranslationParagraph {
   text: string;
   blocks: OcrTextBlock[];
-  bbox: Rect;
   translatedText?: string;
+  translationStatus?: 'pending' | 'translated' | 'original' | 'failed';
+  translationError?: string;
   isCodeBlock?: boolean;
   isStructuredBlock?: boolean;
+}
+
+export interface ParagraphBlock extends TranslationParagraph {
+  bbox: Rect;
   fontSize?: number;
   lineHeight?: number;
   angle?: number;
@@ -73,7 +78,7 @@ export function reflowOcrBlocks(
   options: ReflowOptions = {}
 ): ParagraphBlock[] {
   const averageLineHeight = getAverageLineHeight(blocks);
-  const cleanBlocks = removeIconNoiseBlocks(blocks, averageLineHeight);
+  const cleanBlocks = blocks.filter((block) => block.text.trim());
   if (cleanBlocks.length === 0) {
     return [];
   }
@@ -602,64 +607,6 @@ function compareUnitsByTop(a: LayoutUnit, b: LayoutUnit): number {
 
 function almostEqual(a: number, b: number): boolean {
   return Math.abs(a - b) <= 0.0001;
-}
-
-function removeIconNoiseBlocks(
-  blocks: OcrTextBlock[],
-  averageLineHeight: number
-): OcrTextBlock[] {
-  return blocks
-    .map((block) => {
-      const text = block.text.trim();
-      if (
-        !text ||
-        isStandaloneExternalLinkIconNoise(block, averageLineHeight) ||
-        isLanguageIconNoise(text)
-      ) {
-        return null;
-      }
-
-      const normalizedText = normalizeOcrMarkerText(
-        normalizeIconJoinedText(text, block, averageLineHeight)
-      );
-      return normalizedText === block.text
-        ? block
-        : { ...block, text: normalizedText };
-    })
-    .filter((block): block is OcrTextBlock => Boolean(block));
-}
-
-function isStandaloneExternalLinkIconNoise(
-  block: OcrTextBlock,
-  averageLineHeight: number
-): boolean {
-  const text = block.text.trim();
-  if (!/^[cC]$/.test(text)) {
-    return false;
-  }
-
-  const maxIconSize = averageLineHeight * 1.25;
-  return block.width <= maxIconSize && block.height <= maxIconSize;
-}
-
-function normalizeIconJoinedText(
-  text: string,
-  block: OcrTextBlock,
-  averageLineHeight: number
-): string {
-  if (/^xC$/i.test(text) && block.width <= averageLineHeight * 2.4) {
-    return 'X';
-  }
-
-  return text;
-}
-
-function isLanguageIconNoise(text: string): boolean {
-  return /^(?:en|zh|ja|ko|de|fr|es|ru|pt|it|nl)[A-Z]{2,4}$/.test(text.trim());
-}
-
-function normalizeOcrMarkerText(text: string): string {
-  return text.replace(/^:\s+(?=[A-Z])/, '- ');
 }
 
 function buildLines(

@@ -160,6 +160,10 @@
                       :class="{ 'is-linked': linkedBlockIndices.has(index) }"
                       :style="getOcrBlockStyle(block)"
                       @click="handleBlockClick(index)"
+                      :tabindex="blockToRecordMap.get(index) ? 0 : undefined"
+                      :role="blockToRecordMap.get(index) ? 'button' : undefined"
+                      @keydown.enter.prevent="handleBlockClick(index)"
+                      @keydown.space.prevent="handleBlockClick(index)"
                     >
                       <span
                         class="ocr-text-block-text"
@@ -178,7 +182,7 @@
             <section class="ocr-record-pane">
               <header class="ocr-pane-header result-header">
                 <div class="ocr-pane-heading">
-                  <strong>{{ $t('pin.aiRecognizedText') }}</strong>
+                  <strong>{{ m('reader') }}</strong>
                   <span v-if="ocrText.trim()">
                     {{
                       $t('pin.resultStats', {
@@ -195,7 +199,12 @@
                     type="text"
                     :title="$t('pin.copyText')"
                     :disabled="!ocrText.trim()"
-                    @click.stop="handleCopyOcrText"
+                    @mousedown.prevent
+                    @click.stop="
+                      copyOcrTextToClipboard(
+                        buildDisplayTextFromRecords(ocrRecords)
+                      )
+                    "
                   >
                     <Copy width="15" height="15" />
                     <span>{{ $t('pin.copyAll') }}</span>
@@ -211,6 +220,55 @@
                 </div>
               </header>
 
+              <div v-if="ocrRecords.length" class="reader-controls">
+                <label class="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    :checked="selectedOcrRecordCount === ocrRecords.length"
+                    :indeterminate="
+                      selectedOcrRecordCount > 0 &&
+                      selectedOcrRecordCount < ocrRecords.length
+                    "
+                    @change="toggleAllRecords"
+                  />
+                  <span>{{ m('selectAll') }}</span>
+                </label>
+                <select
+                  v-model="readerView"
+                  :aria-label="m('views')"
+                  class="reader-select"
+                >
+                  <option
+                    v-for="view in viewModes"
+                    :key="view"
+                    :value="view"
+                    :disabled="view !== 'source' && !hasTranslations"
+                  >
+                    {{ m(view) }}
+                  </option>
+                </select>
+              </div>
+              <div
+                v-if="ocrError && ocrText.trim()"
+                class="reader-notice"
+                role="alert"
+              >
+                {{ ocrError }}
+              </div>
+              <div
+                v-if="failedRecords.length && !isTranslating"
+                class="reader-notice"
+                role="status"
+              >
+                <span>{{ m('failed') }} ({{ failedRecords.length }})</span>
+                <button
+                  type="button"
+                  class="reader-link"
+                  @click="handleTranslateOcr(true)"
+                >
+                  {{ m('retry') }}
+                </button>
+              </div>
               <div
                 v-if="isTranslating"
                 class="flex shrink-0 items-center gap-2 border-b border-ocr px-4 py-2 text-ui-caption text-ocr-secondary"
@@ -226,14 +284,20 @@
                 <span>
                   {{ translationProgressLabel }}
                 </span>
+                <button
+                  type="button"
+                  class="reader-link ml-auto"
+                  @click="cancelTranslation"
+                >
+                  {{ m('cancel') }}
+                </button>
               </div>
 
               <div v-if="ocrLoading && !ocrText.trim()" class="ocr-state">
                 <div class="ocr-ai-orbit">
                   <Magic width="22" height="22" />
                 </div>
-                <strong>{{ $t('pin.aiReadingImage') }}</strong>
-                <span>{{ $t('pin.aiReadingHint') }}</span>
+                <strong>{{ $t('pin.recognizing') }}</strong>
               </div>
               <div
                 v-else-if="ocrError && !ocrText.trim()"
@@ -247,6 +311,18 @@
               </div>
 
               <div ref="ocrResultScrollRef" v-else class="ocr-result-scroll">
+                <details v-if="alternate" class="reader-alt">
+                  <summary>{{ m('alt') }}</summary>
+                  <strong>{{ m('altText') }} · {{ alternate.engine }}</strong>
+                  <pre>{{ alternate.text }}</pre>
+                  <button
+                    type="button"
+                    class="reader-link"
+                    @click="copyOcrTextToClipboard(alternate.text)"
+                  >
+                    {{ $t('pin.copyText') }}
+                  </button>
+                </details>
                 <section
                   v-if="ocrSelectionTranslation"
                   class="ocr-selection-translation"
@@ -274,7 +350,7 @@
                 </section>
 
                 <article
-                  v-for="record in ocrRecords"
+                  v-for="(record, index) in ocrRecords"
                   :key="record.id"
                   :ref="(element) => setOcrRecordElement(record.id, element)"
                   class="ocr-record-item"
@@ -287,17 +363,76 @@
                   ]"
                   @click="handleRecordLinkClick(record.id)"
                 >
-                  <div class="ocr-record-text" v-text="record.text"></div>
+                  <div class="record-actions">
+                    <label @click.stop>
+                      <input
+                        type="checkbox"
+                        v-model="record.selected"
+                        :aria-label="m('select') + ' ' + (index + 1)"
+                      />
+                    </label>
+                    <details @click.stop>
+                      <summary>{{ m('meta') }}</summary>
+                      <span>
+                        {{ recognitionModelTitle }} · {{ m('score') }}
+                        {{
+                          record.confidence === null
+                            ? m('unknown')
+                            : record.confidence.toFixed(1) + ' / 100'
+                        }}
+                      </span>
+                    </details>
+                  </div>
+                  <div
+                    v-if="
+                      readerView !== 'translated' ||
+                      !record.translatedText ||
+                      record.translationStatus === 'original'
+                    "
+                    class="ocr-record-text"
+                    v-text="record.text"
+                  ></div>
+                  <small
+                    v-if="record.translationStatus === 'failed'"
+                    class="text-ui-muted"
+                  >
+                    {{ m('failed') }}
+                  </small>
+                  <small
+                    v-else-if="
+                      readerView !== 'source' &&
+                      record.translationStatus === 'original'
+                    "
+                    class="text-ui-muted"
+                  >
+                    {{ m('original') }}
+                  </small>
+                  <small
+                    v-else-if="
+                      readerView === 'translated' && !record.translatedText
+                    "
+                    class="text-ui-muted"
+                  >
+                    {{ m('noTranslation') }}
+                  </small>
 
                   <div
-                    v-if="record.translatedText"
-                    class="ocr-record-translation"
+                    v-if="
+                      readerView !== 'source' &&
+                      record.translatedText &&
+                      record.translationStatus !== 'original'
+                    "
+                    :class="
+                      readerView === 'bilingual'
+                        ? 'ocr-record-translation'
+                        : 'mt-1'
+                    "
                   >
                     <span class="ocr-translation-label">
-                      {{ translationResultLabel }}
+                      {{ translationResultLabel }} · {{ record.translatedBy }}
                     </span>
                     <div
-                      class="ocr-record-text translated"
+                      class="ocr-record-text"
                       v-text="record.translatedText"
                     ></div>
                   </div>
@@ -314,13 +449,14 @@
           type="text"
           :title="$t('pin.copyText')"
           :disabled="!ocrText.trim()"
+          @mousedown.prevent
           @click.stop="handleCopyOcrText"
         >
           <Copy width="18" height="18" />
           <span>
             {{
               selectedOcrRecordCount > 0
-                ? `${$t('pin.copyText')} (${selectedOcrRecordCount})`
+                ? `${m('selectCopy')} (${selectedOcrRecordCount})`
                 : $t('pin.copyText')
             }}
           </span>
@@ -332,7 +468,8 @@
             :title="isTranslating ? translatingLabel : $t('pin.translate')"
             :loading="isTranslating"
             :disabled="!ocrText.trim() || ocrLoading"
-            @click.stop="handleTranslateOcr"
+            @mousedown.prevent
+            @click.stop="handleTranslateOcr()"
           >
             <Translate v-if="!isTranslating" width="18" height="18" />
             <span>
@@ -343,6 +480,8 @@
             class="ocr-action-btn translate-arrow"
             type="text"
             :disabled="!ocrText.trim() || ocrLoading || isTranslating"
+            :aria-label="$t('pin.translate') + ' · ' + m('target')"
+            :aria-expanded="showTranslateMenu"
             @click.stop="toggleTranslateMenu"
           >
             <Down width="14" height="14" />
@@ -353,14 +492,43 @@
             class="translate-menu ocr-floating-menu"
             :style="translateMenuStyle"
           >
-            <div
+            <label class="target-choice">
+              <span>{{ m('target') }}</span>
+              <select
+                class="reader-select"
+                v-model="translateTarget"
+                @change="saveScreenshotTranslationTarget(translateTarget)"
+              >
+                <option value="auto">{{ m('auto') }}</option>
+                <option
+                  v-for="language in ocrLanguages.filter(
+                    (l) => l.value !== 'auto' && l.value !== 'zh-tw'
+                  )"
+                  :key="language.value"
+                  :value="language.value"
+                >
+                  {{ language.label }}
+                </option>
+              </select>
+            </label>
+            <button
+              type="button"
               v-for="engine in translateEngines"
               :key="engine.value"
               class="menu-item"
               @click="selectTranslateEngine(engine.value)"
               :class="{ active: currentTranslateEngine === engine.value }"
             >
-              <span class="engine-label">{{ engine.label }}</span>
+              <span class="engine-label">
+                {{ engine.label }} ·
+                {{
+                  m(
+                    ['google', 'bing'].includes(engine.value)
+                      ? 'online'
+                      : 'local'
+                  )
+                }}
+              </span>
               <component
                 v-if="currentTranslateEngine === engine.value"
                 :is="Check"
@@ -368,7 +536,7 @@
                 width="16"
                 height="16"
               />
-            </div>
+            </button>
           </div>
         </div>
         <div
@@ -380,6 +548,8 @@
             type="text"
             :title="$t('pin.ocrLanguage')"
             :disabled="ocrLoading || isTranslating"
+            :aria-label="$t('pin.ocrLanguage')"
+            :aria-expanded="showOcrLanguageMenu"
             @click.stop="toggleOcrLanguageMenu"
           >
             <TextRecognition width="18" height="18" />
@@ -389,6 +559,8 @@
             class="ocr-action-btn ocr-engine-arrow"
             type="text"
             :disabled="ocrLoading || isTranslating"
+            :aria-label="$t('pin.ocrLanguage')"
+            :aria-expanded="showOcrLanguageMenu"
             @click.stop="toggleOcrLanguageMenu"
           >
             <Down width="14" height="14" />
@@ -398,7 +570,8 @@
             class="ocr-engine-menu ocr-floating-menu"
             :style="ocrLanguageMenuStyle"
           >
-            <div
+            <button
+              type="button"
               v-for="language in ocrLanguages"
               :key="language.value"
               class="menu-item"
@@ -413,7 +586,7 @@
                 width="16"
                 height="16"
               />
-            </div>
+            </button>
           </div>
         </div>
         <div class="ocr-engine-btn-group relative">
@@ -425,7 +598,7 @@
             @click.stop="recognizeCurrentImage"
           >
             <Magic width="17" height="17" />
-            <span>{{ $t('pin.aiRecognizeAgain') }}</span>
+            <span>{{ $t('pin.recognizeAgain') }}</span>
           </CustomButton>
         </div>
         <CustomButton
@@ -458,10 +631,9 @@
     <ContextMenuSurface
       v-if="showContextMenu"
       ref="contextMenuRef"
-      class="z-[9999]"
+      class="pin-context-menu z-[9999]"
       :style="contextMenuStyle"
       tabindex="-1"
-      scaled
       @contextmenu.prevent.stop
     >
       <ContextMenuItem @click="handleToggleAlwaysOnTop">
@@ -507,7 +679,8 @@ import {
   nextTick,
   type CSSProperties
 } from 'vue';
-import { Window, LogicalSize } from '@tauri-apps/api/window';
+import { Window, LogicalSize, LogicalPosition } from '@tauri-apps/api/window';
+import { Menu } from '@tauri-apps/api/menu';
 import { invoke } from '@tauri-apps/api/core';
 import { useI18n } from 'vue-i18n';
 import Pin from '~icons/lucide/pin-off';
@@ -528,26 +701,28 @@ import Check from '~icons/lucide/check';
 import Magic from '~icons/lucide/sparkles';
 import Left from '~icons/lucide/chevron-left';
 import Right from '~icons/lucide/chevron-right';
-import { logger, ocrDiagnosticLogger } from '@/utils/logger';
+import { logger } from '@/utils/logger';
 import modal from '@/utils/modal';
 import ContextMenuSurface from '@/components/UI/ContextMenuSurface.vue';
 import ContextMenuItem from '@/components/UI/ContextMenuItem.vue';
 import CustomButton from '@/components/UI/CustomButton.vue';
 import Splitter from '@/components/Splitter/index.vue';
+import { detectTranslationLanguage } from '@/utils/text';
 import {
-  translateOffline,
-  getModelCacheInfo,
-  warmupOfflineTranslator
-} from '@/plugins/translation/utils/offlineTranslator';
-import { LOCAL_AI_PROVIDER_ID, translateWithAi } from '@/ai';
+  type AiOcrSectionKind,
+  type ScreenshotRecognitionResult,
+  type RecognitionSection,
+  transcriptSections
+} from '../../utils/ocrTranscript';
 import {
-  canTranslateDetectedLanguage,
-  detectTranslationLanguage
-} from '@/utils/text';
-import {
-  type AiOcrResult,
-  type AiOcrSectionKind
-} from '@/plugins/screenshot/utils/aiOcr';
+  getScreenshotTranslationTarget,
+  saveScreenshotTranslationTarget,
+  resolveScreenshotTarget
+} from '../../utils/translationLanguages';
+import { translateParagraphs } from '../screenshot/core/translateParagraphs';
+import type { TranslationParagraph } from '../screenshot/core/OcrLayoutReflow';
+import { readerMessages } from './messages';
+import { createOcrTextMeasurer } from '../../utils/ocrTextMetrics';
 import {
   type OcrTextBlock,
   sortOcrTextBlocksByReadingOrder
@@ -560,7 +735,8 @@ import {
 import { PIN_SHADOW_INSET } from '@/plugins/screenshot/utils/pinWindow';
 import { usePinDrag } from './usePinDrag';
 
-const { t, te, locale } = useI18n();
+const { t, te, locale } = useI18n({ useScope: 'global' });
+const { t: m } = useI18n({ useScope: 'local', messages: readerMessages });
 
 const containerRef = ref<HTMLDivElement>();
 const appWindow = ref<Window | null>(null);
@@ -625,15 +801,26 @@ const ocrLanguageMenuStyle = ref<CSSProperties>({});
 type OcrLanguageValue = 'auto' | 'zh' | 'zh-tw' | 'en' | 'ja' | 'ko';
 const currentOcrLanguage = ref<OcrLanguageValue>('auto');
 
-interface OcrRecord {
+interface OcrRecord extends TranslationParagraph {
   id: string;
   kind: AiOcrSectionKind;
-  text: string;
-  sourceText: string;
-  translatedText: string;
-  confidence: number;
+  confidence: number | null;
+  sourceBlockIds: string[];
+  translatedBy?: string;
   selected: boolean;
 }
+const viewModes = ['source', 'translated', 'bilingual'] as const;
+const readerView = ref<(typeof viewModes)[number]>('source');
+const alternate = ref<{ text: string; engine: string } | null>(null);
+const translateTarget = ref(getScreenshotTranslationTarget());
+const failedRecords = computed(() =>
+  ocrRecords.value.filter((record) => record.translationStatus === 'failed')
+);
+const hasTranslations = computed(() =>
+  ocrRecords.value.some((record) => record.translatedText !== undefined)
+);
+let recognitionJob: AbortController | undefined;
+let translationJob: AbortController | undefined;
 
 const translateEngines = computed(() => [
   { value: 'google' as const, label: 'Google', short: 'G' },
@@ -740,7 +927,6 @@ const destroyPinLabel = computed(() => {
 
 let unlistenImageData: (() => void) | null = null;
 let ocrRequestId = 0;
-const lastAppliedPayloadKey = ref('');
 
 const ocrImageMeta = computed(() => {
   if (imageWidth.value > 0 && imageHeight.value > 0) {
@@ -757,11 +943,10 @@ const ocrStatusText = computed(() => {
 });
 
 const recognitionSourceLabel = computed(() => {
+  if (ocrLoading.value) return t('pin.recognizing');
   if (recognitionEngine.value === 'rapidocr') return 'RapidOCR';
-  if (ocrLoading.value) return t('pin.aiRecognizing');
-  if (isTranslating.value) return translatingLabel.value;
   if (recognitionEngine.value === 'ai') return t('pin.aiVision');
-  return t('pin.aiVision');
+  return ocrError.value ? t('pin.recognizeFailed') : m('reader');
 });
 
 const recognitionModelTitle = computed(() => {
@@ -787,31 +972,12 @@ const imageSelectionHint = computed(() => {
     return t('pin.nativeTextSelectionHint');
   }
   if (ocrText.value.trim()) {
-    return t('pin.nativeTextSelectionHint');
+    return m('missingBoxes');
   }
   return '';
 });
 
-const OCR_TEXT_FONT_SIZE = 14;
-const OCR_TEXT_FONT_FAMILY =
-  '"Microsoft YaHei", "PingFang SC", "Segoe UI", Arial, sans-serif';
-let ocrTextMeasureContext: CanvasRenderingContext2D | null | undefined;
-const ocrTextWidthCache = new Map<string, number>();
-
-const measureOcrTextWidth = (text: string): number => {
-  const cachedWidth = ocrTextWidthCache.get(text);
-  if (cachedWidth !== undefined) return cachedWidth;
-
-  if (ocrTextMeasureContext === undefined) {
-    ocrTextMeasureContext = document.createElement('canvas').getContext('2d');
-  }
-  if (!ocrTextMeasureContext) return 0;
-
-  ocrTextMeasureContext.font = `${OCR_TEXT_FONT_SIZE}px ${OCR_TEXT_FONT_FAMILY}`;
-  const width = ocrTextMeasureContext.measureText(text).width;
-  ocrTextWidthCache.set(text, width);
-  return width;
-};
+const ocrTextMeasure = createOcrTextMeasurer();
 
 const syncOcrPreviewScale = (): void => {
   const image = ocrPreviewImageRef.value;
@@ -856,7 +1022,7 @@ const getOcrBlockStyle = (block: OcrTextBlock): CSSProperties => {
  * 不能用固定宽度裁剪文本，否则图片缩放后拖选会在一行文字中途结束。
  */
 const getOcrBlockTextStyle = (block: OcrTextBlock): CSSProperties => {
-  const textWidth = measureOcrTextWidth(block.text);
+  const textWidth = ocrTextMeasure.width(block.text);
   const renderedBlockWidth = block.width * ocrPreviewScale.value;
   const scaleX =
     textWidth > 0 && renderedBlockWidth > 0
@@ -868,46 +1034,14 @@ const getOcrBlockTextStyle = (block: OcrTextBlock): CSSProperties => {
   };
 };
 
-/**
- * 文本归一化：去除所有空白和标点符号并转小写，用于模糊匹配。
- * RapidOCR 和 AI 返回的文本可能有标点差异，
- * 去标点后用子串包含关系建立左右联动。
- */
-const normalizeTextForMatch = (text: string): string =>
-  text.replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
-
-/**
- * 预计算：每个 AI 记录的归一化文本。
- * 避免 :class 绑定中重复调用 normalizeTextForMatch。
- */
-const normalizedRecordTexts = computed(() =>
-  ocrRecords.value.map((r) => ({
-    id: r.id,
-    normalized: normalizeTextForMatch(r.text)
-  }))
-);
-
-/**
- * 预计算：每个 RapidOCR 文字块对应的 AI 记录 ID（null 表示无匹配）。
- * 只在 blocks 或 records 变化时重新计算，不随 activeRecordId 变化。
- */
 const blockToRecordMap = computed(() => {
-  const map = new Map<number, string | null>();
-  const records = normalizedRecordTexts.value;
-  for (let i = 0; i < ocrTextBlocks.value.length; i++) {
-    const blockText = normalizeTextForMatch(ocrTextBlocks.value[i].text);
-    let matched: string | null = null;
-    if (blockText.length >= 2) {
-      for (const record of records) {
-        if (record.normalized.includes(blockText)) {
-          matched = record.id;
-          break;
-        }
-      }
-    }
-    map.set(i, matched);
+  const ids = new Map<string, string>();
+  for (const record of ocrRecords.value) {
+    for (const blockId of record.sourceBlockIds) ids.set(blockId, record.id);
   }
-  return map;
+  return new Map(
+    ocrTextBlocks.value.map((block, index) => [index, ids.get(block.id)])
+  );
 });
 
 /**
@@ -948,12 +1082,16 @@ const revealOcrRecord = (recordId: string): void => {
     if (recordRect.top < visibleTop) {
       container.scrollBy({
         top: recordRect.top - visibleTop,
-        behavior: 'smooth'
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          ? 'auto'
+          : 'smooth'
       });
     } else if (recordRect.bottom > visibleBottom) {
       container.scrollBy({
         top: recordRect.bottom - visibleBottom,
-        behavior: 'smooth'
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          ? 'auto'
+          : 'smooth'
       });
     }
   });
@@ -983,16 +1121,29 @@ const handleRecordLinkClick = (recordId: string) => {
 
 const selectedOcrRecordCount = computed(() => selectedOcrRecords.value.length);
 
-const getRecordDisplayText = (record: OcrRecord): string => {
-  return (record.translatedText || record.text).trim();
-};
-
 const buildDisplayTextFromRecords = (records: OcrRecord[]): string => {
-  return records.map(getRecordDisplayText).filter(Boolean).join('\n\n');
+  if (
+    readerView.value === 'source' &&
+    records.length === ocrRecords.value.length
+  )
+    return ocrText.value;
+  return records
+    .map((record) => {
+      if (
+        readerView.value === 'source' ||
+        !record.translatedText ||
+        record.translatedText === record.text
+      )
+        return record.text;
+      return readerView.value === 'bilingual'
+        ? record.text + '\n' + record.translatedText
+        : record.translatedText;
+    })
+    .join('\n\n');
 };
-
-const syncOcrTextFromRecords = () => {
-  ocrText.value = buildDisplayTextFromRecords(ocrRecords.value);
+const toggleAllRecords = () => {
+  const select = selectedOcrRecordCount.value !== ocrRecords.value.length;
+  for (const record of ocrRecords.value) record.selected = select;
 };
 
 const formatOcrFileName = () => {
@@ -1053,17 +1204,17 @@ const notifyPinWindowReady = async () => {
 
 const applyPinWindowData = (payload: PinWindowDataPayload): boolean => {
   if (!payload?.imageData) {
-    logger.error('[PIN窗口] 收到的事件数据格式不正确', payload);
+    logger.error('[PIN窗口] 收到的事件数据格式不正确');
     return false;
   }
 
   const nextMode = payload.mode === 'ocr' ? 'ocr' : 'pin';
-  const payloadKey = `${nextMode}:${payload.imageData.length}`;
-  if (payloadKey === lastAppliedPayloadKey.value) {
+  if (mode.value === nextMode && payload.imageData === imageData.value) {
     return false;
   }
 
-  lastAppliedPayloadKey.value = payloadKey;
+  recognitionJob?.abort();
+  cancelTranslation();
   endPinDrag();
   mode.value = nextMode;
   updateImageData(payload.imageData);
@@ -1071,6 +1222,7 @@ const applyPinWindowData = (payload: PinWindowDataPayload): boolean => {
 
   if (mode.value === 'ocr') {
     setOcrTextFromPlainText(payload.text || '');
+    ocrTextMeasure.clear();
     ocrError.value = '';
     recognizeCurrentImage();
   } else {
@@ -1086,147 +1238,102 @@ const applyPinWindowData = (payload: PinWindowDataPayload): boolean => {
   return true;
 };
 
-const applyAiRecognitionResult = (result: AiOcrResult): void => {
-  const aiRecords = createOcrRecordsFromAiResult(result);
-  if (aiRecords.length === 0 && !result.text.trim()) {
-    return;
-  }
-  ocrRecords.value =
-    aiRecords.length > 0 ? aiRecords : createRecordsFromPlainText(result.text);
-  syncOcrTextFromRecords();
-  recognitionEngine.value = 'ai';
+const toRecords = (
+  sections: RecognitionSection[],
+  blocks: OcrTextBlock[]
+): OcrRecord[] => {
+  const byId = new Map(blocks.map((block) => [block.id, block]));
+  return sections.map((section, index) => ({
+    id: `record-${index}`,
+    kind: section.type,
+    text: section.text,
+    sourceBlockIds: section.sourceBlockIds,
+    confidence: section.confidence,
+    selected: false,
+    blocks: section.sourceBlockIds.flatMap((id) => byId.get(id) ?? []),
+    isCodeBlock: section.type === 'code',
+    isStructuredBlock:
+      section.type === 'table' && section.sourceBlockIds.length > 0
+  }));
+};
+const applyRecognitionResult = (result: ScreenshotRecognitionResult) => {
+  ocrText.value = result.text;
+  ocrRecords.value = toRecords(result.sections, result.blocks);
+  ocrTextBlocks.value = sortOcrTextBlocksByReadingOrder(
+    result.blocks.filter((b) => b.width > 0 && b.height > 0)
+  );
+  recognitionEngine.value = result.engine;
   recognitionModelName.value = result.modelName;
+  const other = result.engine === 'ai' ? 'rapidocr' : 'ai';
+  const otherText = result.originals[other];
+  alternate.value =
+    otherText && otherText !== result.text
+      ? {
+          text: otherText,
+          engine: other === 'rapidocr' ? 'RapidOCR' : t('pin.aiVision')
+        }
+      : null;
 };
 
 const recognizeCurrentImage = async () => {
-  if (!imageData.value || isTranslating.value) return;
-
+  if (!imageData.value) return;
+  recognitionJob?.abort();
+  cancelTranslation();
+  const job = new AbortController();
+  recognitionJob = job;
   const requestId = ++ocrRequestId;
   ocrSelectionTranslation.value = null;
+  readerView.value = 'source';
   ocrLoading.value = true;
   ocrError.value = '';
-  recognitionEngine.value = 'pending';
-  recognitionModelName.value = '';
-  ocrTextBlocks.value = [];
   activeRecordId.value = null;
   const startedAt = Date.now();
-
-  ocrDiagnosticLogger.log('[Pin OCR] recognize start', {
-    requestId,
-    imageDataLength: imageData.value.length,
-    imageWidth: imageWidth.value,
-    imageHeight: imageHeight.value,
-    language: currentOcrLanguage.value
-  });
-
   try {
-    const aiResult = await recognizeScreenshotText(
+    const result = await recognizeScreenshotText(
       imageData.value,
       currentOcrLanguage.value,
       (blocks) => {
-        if (requestId !== ocrRequestId) return;
-        ocrTextBlocks.value = sortOcrTextBlocksByReadingOrder(
-          blocks.filter((block) => block.text.trim())
-        );
-      }
+        if (!job.signal.aborted && !ocrText.value.trim())
+          ocrTextBlocks.value = sortOcrTextBlocksByReadingOrder(
+            blocks.filter((b) => b.width > 0 && b.height > 0)
+          );
+      },
+      job.signal
     );
-
-    if (requestId !== ocrRequestId) return;
-
-    if (!aiResult.text.trim()) {
-      throw new Error('AI_OCR_EMPTY_RESPONSE');
-    }
-    applyAiRecognitionResult(aiResult);
-    recognitionEngine.value = aiResult.engine;
-    ocrDiagnosticLogger.log('[Pin AI OCR] recognize success', {
-      requestId,
+    job.signal.throwIfAborted();
+    applyRecognitionResult(result);
+    logger.debug('[Pin OCR] recognize success', {
       durationMs: Date.now() - startedAt,
-      engine: recognitionEngine.value,
-      textLength: ocrText.value.length,
-      textPreview: ocrText.value.slice(0, 300)
+      engine: result.engine,
+      blocks: result.blocks.length
     });
   } catch (error) {
-    if (requestId !== ocrRequestId) return;
-    logger.error('[PIN窗口] AI OCR 识别失败', error);
-    ocrDiagnosticLogger.log('[Pin AI OCR] recognize failed', {
-      requestId,
-      durationMs: Date.now() - startedAt,
-      error: formatErrorForLog(error)
-    });
-    if (ocrText.value.trim()) {
-      ocrError.value = '';
-      return;
-    }
+    if (job.signal.aborted || requestId !== ocrRequestId) return;
     ocrError.value =
       error instanceof Error ? error.message : t('pin.recognizeFailed');
-    ocrText.value = '';
-    ocrRecords.value = [];
-    activeRecordId.value = null;
-    modal.error(ocrError.value);
+    logger.debug('[Pin OCR] recognize failed', {
+      durationMs: Date.now() - startedAt
+    });
   } finally {
-    if (requestId === ocrRequestId) {
-      ocrLoading.value = false;
-    }
+    if (requestId === ocrRequestId) ocrLoading.value = false;
   }
 };
 
 const setOcrTextFromPlainText = (text: string) => {
-  const normalized = text.trim();
-  ocrText.value = normalized;
-  ocrRecords.value = createRecordsFromPlainText(normalized);
+  ocrText.value = text;
+  ocrRecords.value = toRecords(
+    transcriptSections(text).map((section) => ({
+      ...section,
+      confidence: null,
+      sourceBlockIds: []
+    })),
+    []
+  );
+  alternate.value = null;
+  recognitionEngine.value = 'pending';
+  recognitionModelName.value = '';
   ocrTextBlocks.value = [];
   activeRecordId.value = null;
-};
-
-const createRecordsFromPlainText = (text: string): OcrRecord[] =>
-  text
-    .split(/\n{2,}|\n/)
-    .map((paragraph, index) => createFallbackOcrRecord(paragraph, index))
-    .filter((record) => record.text.trim());
-
-const inferOcrSectionKind = (text: string, index: number): AiOcrSectionKind => {
-  if (index === 0 && text.length <= 80 && !/[。！？.!?]\s*$/.test(text)) {
-    return 'title';
-  }
-  if (/^\s*(?:[-*+•·]|\d+[.)、）])\s+/.test(text)) {
-    return 'list';
-  }
-  return 'paragraph';
-};
-
-const createFallbackOcrRecord = (text: string, index: number): OcrRecord => ({
-  id: `plain-${Date.now()}-${index}`,
-  kind: inferOcrSectionKind(text, index),
-  text: text.trim(),
-  sourceText: text.trim(),
-  translatedText: '',
-  confidence: 0,
-  selected: false
-});
-
-const createOcrRecordsFromAiResult = (result: AiOcrResult): OcrRecord[] => {
-  const batchId = Date.now();
-
-  return result.sections
-    .map<OcrRecord>((section, index) => ({
-      id: `ai-${batchId}-${index}`,
-      kind: section.type,
-      text: section.text.trim(),
-      sourceText: section.text.trim(),
-      translatedText: '',
-      confidence: 0,
-      selected: false
-    }))
-    .filter((record) => record.text);
-};
-
-const formatErrorForLog = (error: unknown): string => {
-  if (error instanceof Error) {
-    return `${error.name}: ${error.message}\n${error.stack || ''}`.trim();
-  }
-  return typeof error === 'string'
-    ? error
-    : JSON.stringify(error) || String(error);
 };
 
 const handleCopyOcrText = async () => {
@@ -1249,8 +1356,7 @@ const copyOcrTextToClipboard = async (text: string) => {
 };
 
 const handleSaveOcrText = async () => {
-  syncOcrTextFromRecords();
-  const text = ocrText.value.trim();
+  const text = buildDisplayTextFromRecords(ocrRecords.value);
   if (!text) return;
 
   try {
@@ -1277,8 +1383,7 @@ const getCopyCandidateText = (): string => {
     return selectedRecordsText;
   }
 
-  syncOcrTextFromRecords();
-  return ocrText.value.trim();
+  return buildDisplayTextFromRecords(ocrRecords.value);
 };
 
 const getSelectedTextInsideOcrSurface = (): string => {
@@ -1292,7 +1397,7 @@ const getSelectedTextInsideOcrSurface = (): string => {
     const range = selection.getRangeAt(index);
     const ancestor = range.commonAncestorContainer;
     if (surface.contains(ancestor)) {
-      return selection.toString().trim();
+      return selection.toString();
     }
   }
 
@@ -1346,154 +1451,113 @@ const selectOcrLanguage = (language: OcrLanguageValue) => {
   }
 };
 
-const handleTranslateOcr = async () => {
+const handleTranslateOcr = async (retryFailed = false) => {
   closeContextMenu();
   showTranslateMenu.value = false;
   showOcrLanguageMenu.value = false;
 
   if (!ocrText.value.trim() || ocrLoading.value || isTranslating.value) return;
 
-  const selectedSourceText = getSelectedTextInsideOcrSurface();
-  const recordsToTranslate = selectedSourceText
-    ? []
-    : selectedOcrRecords.value.length > 0
-      ? selectedOcrRecords.value
-      : ocrRecords.value;
-  const sourceText =
-    selectedSourceText ||
-    (recordsToTranslate.length > 0
-      ? recordsToTranslate.map((record) => record.text).join('\n\n')
-      : ocrText.value);
-  const sourceLanguage = detectTranslationLanguage(sourceText);
-  if (!canTranslateDetectedLanguage(sourceLanguage)) {
-    modal.warning(t('pin.unsupportedTranslateLanguage'));
-    return;
+  const selection = retryFailed ? '' : getSelectedTextInsideOcrSurface();
+  const queued: TranslationParagraph[] = selection
+    ? [{ text: selection, blocks: [], translationStatus: 'pending' }]
+    : retryFailed
+      ? failedRecords.value
+      : selectedOcrRecordCount.value
+        ? selectedOcrRecords.value
+        : ocrRecords.value;
+  if (!queued.length) return;
+
+  const job = new AbortController();
+  translationJob = job;
+  const signal = job.signal;
+  const engine = currentTranslateEngine.value;
+  const target = translateTarget.value;
+  const provider =
+    translateEngines.value.find((item) => item.value === engine)?.label ||
+    engine;
+  for (const record of queued) {
+    if ('id' in record) {
+      const targetCode = resolveScreenshotTarget(
+        detectTranslationLanguage(record.text),
+        target
+      );
+      (record as OcrRecord).translatedBy =
+        provider +
+        ' · ' +
+        (ocrLanguages.value.find((item) => item.value === targetCode)?.label ||
+          targetCode);
+    }
   }
-
   translatedRecordCount.value = 0;
-  translationRecordCount.value = Math.max(1, recordsToTranslate.length);
+  translationRecordCount.value = queued.length;
   isTranslating.value = true;
-
+  for (const paragraph of queued) {
+    paragraph.translationStatus = 'pending';
+    paragraph.translationError = undefined;
+    paragraph.translatedText = undefined;
+  }
+  const progress = () => {
+    if (signal.aborted) return;
+    translatedRecordCount.value++;
+    if (
+      translatedRecordCount.value === 1 &&
+      !selection &&
+      readerView.value === 'source'
+    )
+      readerView.value = 'bilingual';
+  };
   try {
     await requireScreenshotPlugin(
-      currentTranslateEngine.value === 'local-ai' ? 'local-ai' : 'translation'
+      engine === 'local-ai' ? 'local-ai' : 'translation'
     );
-    await ensureOfflineTranslatorReadyIfNeeded();
-
-    if (selectedSourceText) {
-      const translatedText = await translateOcrText(
-        selectedSourceText,
-        sourceLanguage
-      );
-      translatedRecordCount.value = 1;
-      if (translatedText) {
-        ocrSelectionTranslation.value = {
-          sourceText: selectedSourceText,
-          translatedText: translatedText.trim()
-        };
-      }
-      modal.success(t('pin.translateSuccess'));
-    } else if (recordsToTranslate.length > 0) {
-      for (const record of recordsToTranslate) {
-        const translatedText = await translateOcrText(
-          record.text,
-          sourceLanguage
-        );
-        translatedRecordCount.value++;
-        if (translatedText) {
-          record.translatedText = translatedText.trim();
-        }
-      }
-      syncOcrTextFromRecords();
-      modal.success(t('pin.translateSuccess'));
-    } else {
-      const translatedText = await translateOcrText(
-        ocrText.value,
-        sourceLanguage
-      );
-      translatedRecordCount.value = 1;
-      if (translatedText) {
-        setOcrTextFromPlainText(translatedText);
-      }
-      modal.success(t('pin.translateSuccess'));
+    signal.throwIfAborted();
+    const activated =
+      engine === 'offline' &&
+      (await invoke<boolean>('get_offline_model_activated'));
+    signal.throwIfAborted();
+    await translateParagraphs(
+      queued,
+      engine,
+      target,
+      activated,
+      signal,
+      progress
+    );
+    signal.throwIfAborted();
+    if (selection) {
+      if (queued[0].translationStatus === 'failed')
+        throw new Error(t('pin.translateFailed'));
+      ocrSelectionTranslation.value = {
+        sourceText: selection,
+        translatedText: queued[0].translatedText || selection
+      };
     }
-  } catch (error: any) {
-    logger.error('[PIN窗口] 翻译失败', error);
-    const errMsg = error instanceof Error ? error.message : String(error);
-    if (errMsg !== '翻译已取消') {
-      const friendlyErrors = [
-        t('pin.offlineModelNotDownloaded'),
-        t('pin.offlineModelNotActivated')
-      ];
-      modal.error(
-        screenshotCapabilityError(errMsg) ??
-          (friendlyErrors.includes(errMsg) ? errMsg : t('pin.translateFailed'))
-      );
-    }
+    if (queued.every((p) => p.translationStatus !== 'failed'))
+      modal.success(t('pin.translateSuccess'));
+  } catch (error) {
+    if (signal.aborted) return;
+    const message = error instanceof Error ? error.message : String(error);
+    for (const paragraph of queued)
+      if (paragraph.translationStatus === 'pending')
+        paragraph.translationStatus = 'failed';
+    modal.error(screenshotCapabilityError(message) ?? message);
   } finally {
-    isTranslating.value = false;
+    if (translationJob === job) {
+      translationJob = undefined;
+      isTranslating.value = false;
+    }
   }
 };
 
-const ensureOfflineTranslatorReadyIfNeeded = async () => {
-  if (currentTranslateEngine.value !== 'offline') {
-    return;
+const cancelTranslation = () => {
+  translationJob?.abort();
+  translationJob = undefined;
+  isTranslating.value = false;
+  for (const record of ocrRecords.value) {
+    if (record.translationStatus === 'pending')
+      record.translationStatus = undefined;
   }
-
-  const cacheInfo = await getModelCacheInfo();
-  if (cacheInfo.isCached) {
-    await warmupOfflineTranslator();
-  } else {
-    throw new Error(t('pin.offlineModelNotDownloaded'));
-  }
-
-  const backendActivated = await invoke<boolean>('get_offline_model_activated');
-  if (!backendActivated) {
-    throw new Error(t('pin.offlineModelNotActivated'));
-  }
-};
-
-const translateOcrText = async (
-  text: string,
-  sourceLanguage: ReturnType<typeof detectTranslationLanguage>
-): Promise<string> => {
-  const source = text.trim();
-  if (!source) {
-    return '';
-  }
-
-  if (currentTranslateEngine.value === 'offline') {
-    return translateOffline(source);
-  }
-
-  const to = sourceLanguage === 'zh' ? 'en' : 'zh';
-  if (currentTranslateEngine.value === 'local-ai') {
-    const response = await translateWithAi(
-      {
-        text: source,
-        from: 'auto',
-        to
-      },
-      {
-        providerId: LOCAL_AI_PROVIDER_ID,
-        contextCollection: {
-          kind: 'selection',
-          input: {
-            selectionText: source,
-            selectionSource: 'pin.ocr'
-          }
-        }
-      }
-    );
-    return response.text;
-  }
-
-  return (await invoke('translate_text', {
-    text: source,
-    from: 'auto',
-    to,
-    engine: currentTranslateEngine.value
-  })) as string;
 };
 
 const handleMinimize = async () => {
@@ -1585,27 +1649,54 @@ const handleContextMenu = async (event: MouseEvent): Promise<void> => {
   const inset = 4;
   const { innerWidth, innerHeight } = window;
   const { offsetWidth, offsetHeight } = menu;
-  const menuScale = Math.min(
-    1,
-    (innerWidth - 2 * inset) / offsetWidth,
-    (innerHeight - 2 * inset) / offsetHeight
-  );
-  const x = Math.min(
-    event.clientX,
-    innerWidth - inset - offsetWidth * menuScale
-  );
-  const y = Math.min(
-    event.clientY,
-    innerHeight - inset - offsetHeight * menuScale
-  );
+  // A native popup can extend beyond a tiny webview while retaining normal
+  // desktop hit targets. The HTML menu stays scrollable if native menus fail.
+  if (mode.value === 'pin' && (innerWidth < 156 || innerHeight < 132)) {
+    try {
+      const native = await Menu.new({
+        items: [
+          {
+            text: isAlwaysOnTop.value ? t('pin.togglePin') : t('pin.pinWindow'),
+            action: handleToggleAlwaysOnTop
+          },
+          { text: t('pin.resetZoom'), action: handleResetZoom },
+          { text: t('pin.copyImage'), action: handleCopyImage },
+          { text: t('pin.saveImage'), action: handleSaveImage },
+          { text: destroyPinLabel.value, action: handleClose }
+        ]
+      });
+      try {
+        showContextMenu.value = false;
+        await native.popup(
+          new LogicalPosition(event.clientX, event.clientY),
+          appWindow.value ?? undefined
+        );
+        return;
+      } finally {
+        await native.close();
+      }
+    } catch {
+      showContextMenu.value = true;
+      await nextTick();
+    }
+  }
   contextMenuStyle.value = {
-    left: `${Math.max(inset, x)}px`,
-    top: `${Math.max(inset, y)}px`,
-    transform: `scale(${menuScale})`
+    left:
+      Math.max(
+        inset,
+        Math.min(event.clientX, innerWidth - inset - offsetWidth)
+      ) + 'px',
+    top:
+      Math.max(
+        inset,
+        Math.min(event.clientY, innerHeight - inset - offsetHeight)
+      ) + 'px'
   };
   if (event.button !== 2) {
     await nextTick();
-    menu.focus({ preventScroll: true });
+    contextMenuRef.value?.element
+      ?.querySelector<HTMLButtonElement>('button')
+      ?.focus({ preventScroll: true });
   }
 };
 
@@ -1696,66 +1787,33 @@ const handleResetZoom = async () => {
 };
 
 const handleCopyImage = async () => {
+  closeContextMenu();
   try {
-    const imageDataToSave = imageData.value;
-    closeContextMenu();
-
-    if (appWindow.value) {
-      await appWindow.value.hide();
-    }
-
-    await invoke('copy_image_to_clipboard', { imageData: imageDataToSave });
-
+    await invoke('copy_image_to_clipboard', { imageData: imageData.value });
     modal.success(t('pin.copySuccess'));
-    if (appWindow.value) {
-      await appWindow.value.close();
-    }
-  } catch (error) {
-    logger.error('[PIN窗口] 复制图片失败', error);
+    await appWindow.value?.close();
+  } catch {
     modal.error(t('pin.copyFailed'));
-    if (appWindow.value) {
-      await appWindow.value.close();
-    }
   }
 };
 
 const handleSaveImage = async () => {
-  const imageDataToSave = imageData.value;
   closeContextMenu();
-
-  if (appWindow.value) {
-    await appWindow.value.hide();
-  }
-
   try {
-    await invoke('save_pin_image', { imageData: imageDataToSave });
-
+    await appWindow.value?.hide();
+    await invoke('save_pin_image', { imageData: imageData.value });
     modal.success(t('pin.saveSuccess'));
-    // 保存成功，关闭窗口
-    if (appWindow.value) {
-      await appWindow.value.close();
-    }
-  } catch (error: any) {
-    // 检查是否是用户取消保存
-    if (error === 'SAVE_CANCELLED') {
-      logger.info('[PIN窗口] 用户取消保存，恢复窗口显示');
-      // 用户取消保存，恢复窗口显示
-      if (appWindow.value) {
-        await appWindow.value.show();
-      }
-    } else {
-      // 真正的保存失败，关闭窗口
-      logger.error('[PIN窗口] 保存图片失败', error);
-      modal.error(t('pin.saveFailed'));
-      if (appWindow.value) {
-        await appWindow.value.close();
-      }
-    }
+    await appWindow.value?.close();
+  } catch (error) {
+    await appWindow.value?.show();
+    if (error !== 'SAVE_CANCELLED') modal.error(t('pin.saveFailed'));
   }
 };
 
 const handleClose = async () => {
   if (appWindow.value) {
+    recognitionJob?.abort();
+    cancelTranslation();
     await appWindow.value.close();
   }
 };
@@ -1777,18 +1835,55 @@ const handleClickOutside = (event: MouseEvent) => {
 };
 
 const handleKeydown = (event: KeyboardEvent): void => {
-  if (event.altKey && event.code === 'Space') {
+  if (event.isComposing) return;
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
     event.preventDefault();
-    event.stopPropagation();
+    void handleContextMenu(
+      new MouseEvent('contextmenu', {
+        clientX: window.innerWidth / 2,
+        clientY: window.innerHeight / 2
+      })
+    );
     return;
   }
-
-  if (event.key === 'Escape') {
-    if (showContextMenu.value) {
-      closeContextMenu();
-    } else {
-      handleClose();
+  if (
+    showContextMenu.value &&
+    ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
+  ) {
+    const items = Array.from(
+      contextMenuRef.value?.element?.querySelectorAll<HTMLButtonElement>(
+        'button:not(:disabled)'
+      ) ?? []
+    );
+    if (items.length) {
+      const current = items.indexOf(
+        document.activeElement as HTMLButtonElement
+      );
+      const index =
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? items.length - 1
+            : event.key === 'ArrowDown'
+              ? (current + 1) % items.length
+              : current <= 0
+                ? items.length - 1
+                : current - 1;
+      items[index].focus();
+      event.preventDefault();
     }
+    return;
+  }
+  if (event.key === 'Escape') {
+    if (
+      showContextMenu.value ||
+      showTranslateMenu.value ||
+      showOcrLanguageMenu.value
+    )
+      closeContextMenu();
+    else if (isTranslating.value) cancelTranslation();
+    else void handleClose();
+    event.preventDefault();
   } else if (event.ctrlKey || event.metaKey) {
     if (event.key === '0') {
       // Ctrl/Cmd + 0 重置缩放到原始尺寸
@@ -1894,6 +1989,10 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  ocrRequestId++;
+  recognitionJob?.abort();
+  cancelTranslation();
+  ocrTextMeasure.clear();
   endPinDrag();
   if (imageBlobUrl.value) {
     URL.revokeObjectURL(imageBlobUrl.value);
@@ -1937,36 +2036,83 @@ onUnmounted(() => {
     background: transparent;
   }
 
+  .reader-controls,
+  .reader-notice,
+  .target-choice {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-ocr px-3 py-1.5 text-ui-caption text-ocr-secondary;
+  }
+  .reader-select {
+    @apply cursor-pointer rounded-ui border border-ocr bg-ocr-panel px-1.5 py-1 text-ocr;
+  }
+  .reader-link {
+    @apply rounded-ui border-0 bg-transparent px-1 text-primary hover:bg-ui-hover focus-visible:outline;
+  }
+  .reader-alt {
+    @apply mb-2 rounded-ui border border-ocr p-2 text-ui-caption text-ocr-secondary;
+  }
+  .reader-alt summary,
+  .record-actions summary {
+    @apply cursor-pointer;
+  }
+  .reader-alt pre {
+    @apply my-2 whitespace-pre-wrap select-text;
+  }
+  .record-actions {
+    @apply mb-1 flex items-start justify-between gap-2 text-ui-caption text-ocr-muted;
+  }
+  .record-actions input,
+  .reader-controls input {
+    accent-color: var(--primary-color);
+  }
+  .pin-context-menu
+    :deep(.context-menu-item:not(:disabled):is(:hover, :focus-visible)) {
+    background-color: color-mix(
+      in srgb,
+      var(--workspace-nav-heading) 10%,
+      var(--settings-surface)
+    );
+    color: var(--workspace-nav-heading);
+  }
+  .pin-context-menu
+    :deep(.context-menu-item.is-danger:is(:hover, :focus-visible)) {
+    color: var(--el-color-danger);
+    background-color: color-mix(
+      in srgb,
+      var(--el-color-danger) 12%,
+      var(--settings-surface)
+    );
+  }
+
   .image-wrapper {
     @apply absolute z-10 cursor-grab;
 
     --pin-outline-color: color-mix(
       in srgb,
-      var(--el-color-white) 55%,
+      var(--el-color-white) 34%,
       transparent
     );
     --pin-shadow-color: color-mix(
       in srgb,
-      var(--el-color-black) 28%,
+      var(--el-color-black) 16%,
       transparent
     );
 
     inset: var(--pin-shadow-inset);
     box-shadow:
       0 0 0 1px var(--pin-outline-color),
-      0 1px 9px var(--pin-shadow-color);
+      0 2px 8px var(--pin-shadow-color);
 
     &.is-dragging {
       @apply cursor-grabbing;
 
       --pin-outline-color: color-mix(
         in srgb,
-        var(--el-color-primary-light-3) 55%,
+        var(--el-color-primary-light-3) 34%,
         transparent
       );
       --pin-shadow-color: color-mix(
         in srgb,
-        var(--el-color-primary) 28%,
+        var(--el-color-primary) 16%,
         transparent
       );
     }
@@ -2616,7 +2762,7 @@ onUnmounted(() => {
           }
 
           .menu-item {
-            @apply flex cursor-pointer items-center justify-between whitespace-nowrap rounded-md text-sm transition-colors hover:bg-panel-hover-bg;
+            @apply flex w-[calc(100%_-_12px)] cursor-pointer items-center justify-between whitespace-nowrap rounded-md border-0 bg-transparent text-ocr text-sm transition-colors hover:bg-ocr-panel-hover focus-visible:bg-ocr-panel-hover;
 
             padding: 6px 12px;
             margin: 2px 6px;
@@ -2747,6 +2893,12 @@ onUnmounted(() => {
   50% {
     opacity: 1;
     transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pin-container :deep(*) {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
   }
 }
 </style>

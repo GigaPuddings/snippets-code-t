@@ -1,7 +1,15 @@
 import i18n from '@/i18n';
 import { usePluginStore } from '@/store/plugins';
 import { recognizeImageWithLocalAi, type AiOcrResult } from './aiOcr';
-import { recognizeFromImageData, type OcrTextBlock } from './ocr';
+import {
+  recognizeFromImageData,
+  type OcrResult,
+  type OcrTextBlock
+} from './ocr';
+import {
+  chooseTranscript,
+  type ScreenshotRecognitionResult
+} from './ocrTranscript';
 
 export const requireScreenshotPlugin = async (
   id: 'translation' | 'local-ai'
@@ -26,48 +34,74 @@ export const screenshotCapabilityError = (message: string): string | null => {
     : `Install and enable ${plugin} in Settings → Plugins to use this action.`;
 };
 
-export interface ScreenshotRecognitionResult extends AiOcrResult {
-  engine: 'ai' | 'rapidocr';
-}
-
 export const recognizeScreenshotText = async (
   image: string,
   language: string,
-  onBlocks?: (blocks: OcrTextBlock[]) => void
+  onBlocks?: (blocks: OcrTextBlock[]) => void,
+  signal?: AbortSignal
 ): Promise<ScreenshotRecognitionResult> => {
-  // Both engines are optional. Preserve text recognition when only one is usable.
-  const rapidOcr = recognizeFromImageData(image, language)
-    .then((result) => {
-      onBlocks?.(result.blocks);
-      return result;
-    })
-    .catch(() => null);
+  signal?.throwIfAborted();
+  const job = new AbortController();
+  const stop = () => job.abort();
+  signal?.addEventListener('abort', stop, { once: true });
+  let rapid: OcrResult | null = null;
+  let ai: AiOcrResult | null = null;
+  let aiError = '';
+  // Finish shortly after a usable transcript arrives. Cold starts and a stalled
+  // sidecar must not hold a successful result or a closed window open.
+  let finish!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  const usable = () => {
+    grace ??= setTimeout(finish, 1500);
+  };
+  const deadline = setTimeout(finish, 90_000);
+  job.signal.addEventListener('abort', finish, { once: true });
   try {
-    await requireScreenshotPlugin('local-ai');
-    const result = await recognizeImageWithLocalAi(image, language);
-    if (!result.text.trim()) throw new Error('AI_OCR_EMPTY_RESPONSE');
-    return { ...result, engine: 'ai' };
-  } catch (error) {
-    const fallback = await rapidOcr;
-    if (fallback?.text.trim()) {
-      return {
-        text: fallback.text,
-        sections: [],
-        modelName: '',
-        engine: 'rapidocr'
-      };
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    if (screenshotCapabilityError(message)) {
+    const reads = Promise.allSettled([
+      recognizeFromImageData(image, language, job.signal).then((result) => {
+        if (job.signal.aborted) return;
+        rapid = result;
+        onBlocks?.(result.blocks);
+        if (result.text.trim() || result.blocks.length) usable();
+      }),
+      requireScreenshotPlugin('local-ai')
+        .then(() => {
+          job.signal.throwIfAborted();
+          return recognizeImageWithLocalAi(image, language, job.signal);
+        })
+        .then((result) => {
+          if (!job.signal.aborted) {
+            ai = result;
+            if (result.text.trim()) usable();
+          }
+        })
+        .catch((error) => {
+          aiError = String(error);
+        })
+    ]);
+    await Promise.race([reads, ready]);
+    signal?.throwIfAborted();
+    const result = chooseTranscript(ai, rapid);
+    if (result) return result;
+    if (rapid || ai) throw new Error(i18n.global.t('pin.noTextRecognized'));
+    if (screenshotCapabilityError(aiError)) {
       throw new Error(
         i18n.global.te('plugins.screenshot.ocrInstallHint')
           ? i18n.global.t('plugins.screenshot.ocrInstallHint')
-          : 'Install RapidOCR or install and enable Local AI with a vision model in Settings → Plugins.'
+          : 'Install RapidOCR or enable Local AI with a vision model in Settings → Plugins.'
       );
     }
-    if (message.includes('AI_OCR_VISION_MODEL_UNAVAILABLE')) {
+    if (aiError.includes('AI_OCR_VISION_MODEL_UNAVAILABLE')) {
       throw new Error(i18n.global.t('screenshotTool.visionModelRequired'));
     }
-    throw error;
+    throw new Error(i18n.global.t('pin.recognizeFailed'));
+  } finally {
+    clearTimeout(deadline);
+    clearTimeout(grace);
+    signal?.removeEventListener('abort', stop);
+    job.abort();
   }
 };

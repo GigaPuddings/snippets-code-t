@@ -160,6 +160,7 @@ pub fn run() {
         .setup(|app| {
             // 在应用启动时初始化 APP
             let _ = APP.set(app.handle().clone());
+            ocr::cleanup_ocr_artifacts(app.handle());
 
             // Tauri 在 Windows 桌面端不提供待机/恢复事件。独立消息窗口用于
             // 暂停待机阶段的托盘调用，并在恢复后刷新托盘状态。
@@ -665,6 +666,7 @@ pub fn run() {
             plugins::screenshot::get_screen_preview,               // 获取屏幕预览
             plugins::screenshot::get_all_windows,                  // 获取所有窗口信息
             plugins::screenshot::get_ui_element_at_point,          // 获取光标下的 UI 控件边界
+            plugins::screenshot::read_screenshot_frame,
             plugins::screenshot::get_screenshot_background,        // 获取预捕获的屏幕背景
             plugins::screenshot::get_screenshot_preview,           // 获取截图预览图
             plugins::screenshot::get_cached_window_list,          // 获取预缓存的窗口列表
@@ -674,9 +676,10 @@ pub fn run() {
             plugins::screenshot::close_and_destroy_screenshot_window, // 关闭并销毁截图窗口
             plugins::screenshot::create_pin_window,                // 创建贴图窗口
             plugins::screenshot::get_pin_window_data,              // 获取贴图窗口缓存数据
+            plugins::screenshot::cancel_screenshot_ocr,
             plugins::screenshot::recognize_text_from_image,   // 后端 OCR 识别（不可用时前端回退）
             plugins::screenshot::get_rapidocr_resource_status, // 获取 RapidOCR 插件资源状态
-            plugins::screenshot::append_ocr_diagnostic_log,   // 写入 OCR 诊断日志
+            plugins::screenshot::append_ocr_diagnostic_log,   // 兼容旧版本，丢弃日志内容
             plugins::screenshot::copy_image_to_clipboard,          // 复制图片到剪贴板
             plugins::screenshot::save_pin_image,                   // 保存贴图图片
             plugins::screen_recorder::screen_recorder_get_ffmpeg_status, // 获取录屏 FFmpeg 状态

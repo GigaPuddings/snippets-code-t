@@ -27,7 +27,7 @@ export class VisualElementDetector {
   }
 
   static fromImage(
-    image: CanvasImageSource,
+    image: ImageBitmap,
     logicalWidth: number,
     logicalHeight: number
   ): VisualElementDetector | null {
@@ -40,9 +40,7 @@ export class VisualElementDetector {
     );
     const sampleWidth = Math.max(1, Math.round(logicalWidth * scale));
     const sampleHeight = Math.max(1, Math.round(logicalHeight * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = sampleWidth;
-    canvas.height = sampleHeight;
+    const canvas = new OffscreenCanvas(sampleWidth, sampleHeight);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
 

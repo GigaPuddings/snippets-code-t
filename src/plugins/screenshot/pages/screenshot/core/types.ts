@@ -89,12 +89,20 @@ export type AiTranslationLoadingStage = 'starting-service' | 'translating';
 
 export interface TranslationOverlay {
   blocks: OcrTextBlock[];
+  /** Original OCR boxes, relative to the selection in CSS pixels. */
+  sourceBlocks?: OcrTextBlock[];
   paragraphBlocks?: import('./OcrLayoutReflow').ParagraphBlock[];
   isVisible: boolean;
   isLoading: boolean;
   /** AI 翻译（local-ai）的加载阶段：starting-service=启动模型服务, translating=正在翻译 */
   loadingStage?: AiTranslationLoadingStage;
   errorMessage?: string;
+  readingText?: string;
+  unpositionedParagraphs?: import('./OcrLayoutReflow').TranslationParagraph[];
+  backgroundSample?: SampledColor;
+  partialFailureCount?: number;
+  completed?: number;
+  total?: number;
   sourceLanguage: string;
   targetLanguage: string;
   engine: 'google' | 'bing' | 'offline' | 'local-ai';
@@ -118,6 +126,7 @@ export interface AnnotationData {
   fontSize?: number;
   markerNumber?: number;
   mosaicSize?: number;
+  mosaicMode?: 'pixelate' | 'solid';
   mosaicColor?: string;
   /** Clockwise rotation in radians, around the rectangle center. */
   rotation?: number;

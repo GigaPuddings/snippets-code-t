@@ -366,11 +366,10 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetParent, GetSystemMetrics,
-    GetTopWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow,
-    SwitchToThisWindow, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetParent, GetTopWindow,
+    GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, SwitchToThisWindow, GWL_EXSTYLE,
+    GW_HWNDNEXT, GW_OWNER, SW_RESTORE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 // 定义窗口信息结构体
@@ -422,21 +421,19 @@ pub struct PinWindowData {
 static PIN_IMAGE_DATA: LazyLock<Mutex<HashMap<String, PinWindowData>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-// 存储截图窗口的预捕获屏幕图像（PNG格式，高质量）
-static SCREENSHOT_BACKGROUND: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
-
-// 存储截图预览图（JPEG格式，快速显示）
-static SCREENSHOT_PREVIEW: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+// One frozen frame per capture. The binary form starts with width/height (u32 LE)
+// followed by tightly packed, top-down RGBA pixels.
+static SCREENSHOT_FRAME: LazyLock<Mutex<Option<Arc<Vec<u8>>>>> = LazyLock::new(|| Mutex::new(None));
 
 // 缓存窗口列表（用于快速截图初始化）
 static CACHED_WINDOW_LIST: LazyLock<Mutex<Option<Vec<WindowInfo>>>> =
     LazyLock::new(|| Mutex::new(None));
 
-// 缓存主显示器信息
+// 缓存本次捕获的显示器信息
 static CACHED_MONITOR_INFO: LazyLock<Mutex<Option<MonitorInfo>>> =
     LazyLock::new(|| Mutex::new(None));
 
-// 主显示器信息结构
+// 显示器物理坐标和缩放
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct MonitorInfo {
     pub x: i32,
@@ -1746,23 +1743,13 @@ pub fn close_and_destroy_loading_window() {
 // 关闭并销毁截图窗口，避免仅隐藏不释放导致残留窗口
 pub fn close_and_destroy_screenshot_window() -> Result<(), String> {
     let app = APP.get().ok_or("无法获取应用句柄")?;
-    SCREENSHOT_GENERATION.fetch_add(1, Ordering::AcqRel);
-
     if let Some(window) = app.get_webview_window("screenshot") {
-        let _ = window.emit("screenshot-close-requested", ());
-        let _ = window.set_ignore_cursor_events(false);
-
-        match window.destroy() {
-            Ok(_) => {}
-            Err(e) => {
-                return Err(format!("销毁截图窗口失败: {}", e));
-            }
-        }
+        // The Destroyed handler releases the native frame and OCR jobs.
+        let _ = window.hide();
+        window
+            .destroy()
+            .map_err(|e| format!("销毁截图窗口失败: {}", e))?;
     }
-
-    // 同步清理截图资源，防止下次快速截图复用到旧状态
-    clear_screenshot_resource_caches();
-
     Ok(())
 }
 
@@ -1977,6 +1964,13 @@ pub fn create_notification_window_unified(ntype: NotificationType) -> Option<Web
 pub fn handle_window_event(window: &Window, event: &WindowEvent) {
     // 前端卸载阶段的 invoke 在窗口被强制销毁时未必来得及送达；后端按窗口归属取消流式 AI 请求兜底。
     if matches!(event, WindowEvent::Destroyed) {
+        if window.label().starts_with("pin_") {
+            PIN_IMAGE_DATA
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(window.label());
+        }
+        crate::ocr::cancel_for_window(window.label());
         crate::plugins::local_ai::cancel_streams_for_window(window.label());
         if let Some(app) = APP.get() {
             reset_window_ready_state(app, window.label());
@@ -2397,33 +2391,36 @@ pub fn clear_scan_progress_for(owner: &str) {
 }
 
 // 优化后的 GDI 截图函数
-fn capture_screen_gdi_optimized() -> Result<(Vec<u8>, i32, i32), String> {
+fn capture_screen_gdi_optimized(monitor: &MonitorInfo) -> Result<Vec<u8>, String> {
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
         GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HGDIOBJ,
         RGBQUAD, SRCCOPY,
     };
-    use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+    let screen_width = i32::try_from(monitor.width).map_err(|_| "Invalid monitor width")?;
+    let screen_height = i32::try_from(monitor.height).map_err(|_| "Invalid monitor height")?;
+    let buffer_size = (monitor.width as usize)
+        .checked_mul(monitor.height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|len| *len > 0)
+        .ok_or("Invalid monitor dimensions")?;
 
     unsafe {
-        let screen_width = GetSystemMetrics(SM_CXSCREEN);
-        let screen_height = GetSystemMetrics(SM_CYSCREEN);
-
-        let desktop_dc = GetDC(Some(GetDesktopWindow()));
+        let desktop_dc = GetDC(None);
         if desktop_dc.is_invalid() {
             return Err("Failed to get desktop DC".to_string());
         }
 
         let mem_dc = CreateCompatibleDC(Some(desktop_dc));
         if mem_dc.is_invalid() {
-            ReleaseDC(Some(GetDesktopWindow()), desktop_dc);
+            ReleaseDC(None, desktop_dc);
             return Err("Failed to create compatible DC".to_string());
         }
 
         let bitmap = CreateCompatibleBitmap(desktop_dc, screen_width, screen_height);
         if bitmap.is_invalid() {
             let _ = DeleteDC(mem_dc);
-            ReleaseDC(Some(GetDesktopWindow()), desktop_dc);
+            ReleaseDC(None, desktop_dc);
             return Err("Failed to create bitmap".to_string());
         }
 
@@ -2437,8 +2434,8 @@ fn capture_screen_gdi_optimized() -> Result<(Vec<u8>, i32, i32), String> {
             screen_width,
             screen_height,
             Some(desktop_dc),
-            0,
-            0,
+            monitor.x,
+            monitor.y,
             SRCCOPY,
         );
 
@@ -2447,13 +2444,14 @@ fn capture_screen_gdi_optimized() -> Result<(Vec<u8>, i32, i32), String> {
         if result.is_err() {
             let _ = DeleteObject(HGDIOBJ(bitmap.0));
             let _ = DeleteDC(mem_dc);
-            ReleaseDC(Some(GetDesktopWindow()), desktop_dc);
+            ReleaseDC(None, desktop_dc);
             return Err("BitBlt failed".to_string());
         }
 
         // 使用 BITMAPINFOHEADER 快速读取
-        let buffer_size = (screen_width * screen_height * 4) as usize;
-        let mut buffer = vec![0u8; buffer_size];
+        let mut buffer = vec![0u8; 8 + buffer_size];
+        buffer[..4].copy_from_slice(&monitor.width.to_le_bytes());
+        buffer[4..8].copy_from_slice(&monitor.height.to_le_bytes());
 
         let mut bitmap_info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -2477,33 +2475,28 @@ fn capture_screen_gdi_optimized() -> Result<(Vec<u8>, i32, i32), String> {
             bitmap,
             0,
             screen_height as u32,
-            Some(buffer.as_mut_ptr() as *mut core::ffi::c_void),
+            Some(buffer[8..].as_mut_ptr().cast()),
             &mut bitmap_info,
             DIB_RGB_COLORS,
         );
 
         let _ = DeleteObject(HGDIOBJ(bitmap.0));
         let _ = DeleteDC(mem_dc);
-        ReleaseDC(Some(GetDesktopWindow()), desktop_dc);
+        ReleaseDC(None, desktop_dc);
 
-        if get_result == 0 {
+        if get_result != screen_height {
             return Err("GetDIBits failed".to_string());
         }
 
-        // JPEG 最终只需要 RGB，直接从 GDI 的 BGRA 转换，避免先生成 RGBA
-        // 再为编码器复制一份 RGB 的全屏缓冲区。
-        let rgb_buffer: Vec<u8> = buffer
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|chunk| [chunk[2], chunk[1], chunk[0]])
-            .collect();
-
-        Ok((rgb_buffer, screen_width, screen_height))
+        // GDI supplies BGRX with an undefined alpha byte.
+        for pixel in buffer[8..].chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
+        Ok(buffer)
     }
 }
 
-// 捕获全屏并返回 base64
 fn encode_rgb_as_jpeg(
     rgb_data: &[u8],
     width: u32,
@@ -2532,31 +2525,22 @@ fn encode_rgb_as_jpeg(
     Ok(jpeg_data)
 }
 
-// 捕获全屏并返回 base64
-fn capture_screen_and_encode() -> Result<(String, String), String> {
-    // 使用优化后的 GDI 方式捕获
-    let (rgb_data, width, height) = capture_screen_gdi_optimized()?;
-
-    // 编码为 JPEG
-    let jpeg_data = encode_rgb_as_jpeg(&rgb_data, width as u32, height as u32, 85)?;
-
-    let base64_str = general_purpose::STANDARD.encode(&jpeg_data);
-
-    Ok((base64_str.clone(), base64_str))
+fn get_screenshot_frame() -> Result<Arc<Vec<u8>>, String> {
+    SCREENSHOT_FRAME
+        .lock()
+        .map_err(|error| error.to_string())?
+        .clone()
+        .ok_or_else(|| "No screenshot background available".to_string())
 }
 
-// 旧的函数，保留用于兼容
-fn capture_full_screen_to_base64() -> Result<(String, String), String> {
-    capture_screen_and_encode()
+pub fn read_screenshot_frame() -> Result<tauri::ipc::Response, String> {
+    Ok(tauri::ipc::Response::new(
+        get_screenshot_frame()?.as_ref().clone(),
+    ))
 }
 
 fn clear_screenshot_resource_caches() {
-    if let Ok(mut bg) = SCREENSHOT_BACKGROUND.lock() {
-        *bg = None;
-    }
-    if let Ok(mut preview) = SCREENSHOT_PREVIEW.lock() {
-        *preview = None;
-    }
+    clear_screenshot_background();
     if let Ok(mut cached) = CACHED_WINDOW_LIST.lock() {
         *cached = None;
     }
@@ -2581,47 +2565,28 @@ fn notify_screenshot_start_failed(app_handle: &AppHandle, message: &str) {
 
 // 创建截图窗口。串行等待旧窗口彻底销毁，并且只在前端完成初始化后显示。
 pub async fn hotkey_screenshot() -> Result<(), String> {
-    let _open_guard = SCREENSHOT_OPEN_LOCK.lock().await;
     let app_handle = APP.get().ok_or("无法获取应用句柄")?.clone();
 
-    info!("[Plugin:screenshot] hotkey_screenshot requested");
-    crate::app_config::require_plugin_enabled(&app_handle, "screenshot").map_err(|error| {
-        log::warn!("[Plugin:screenshot] hotkey_screenshot blocked: {}", error);
-        error
-    })?;
-
-    WindowManager::prepare_search_window_for_capture();
-
-    // 先使旧捕获、旧 ready 和旧超时任务失效，再处理可能残留的全屏窗口。
-    let generation = SCREENSHOT_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-    clear_screenshot_resource_caches();
-    if let Some(existing_window) = app_handle.get_webview_window("screenshot") {
-        warn!(
-            "[Plugin:screenshot] removing stale window before generation={}",
-            generation
-        );
-        let _ = existing_window.set_ignore_cursor_events(false);
-        let _ = existing_window.hide();
-        if let Err(error) = existing_window.destroy() {
-            return Err(format!("销毁旧截图窗口失败: {}", error));
-        }
-
-        for _ in 0..40 {
-            if app_handle.get_webview_window("screenshot").is_none() {
-                break;
-            }
-            tokio::time::sleep(tokio::time::Duration::from_millis(25)).await;
-        }
-        if app_handle.get_webview_window("screenshot").is_some() {
-            notify_screenshot_start_failed(&app_handle, "旧截图窗口未能正常关闭，请稍后重试。");
-            return Err("旧截图窗口在超时后仍存在".to_string());
-        }
+    crate::app_config::require_plugin_enabled(&app_handle, "screenshot")?;
+    // Key repeats while a capture is being opened must not queue extra captures.
+    let Ok(_open_guard) = SCREENSHOT_OPEN_LOCK.try_lock() else {
+        return Ok(());
+    };
+    if app_handle.get_webview_window("screenshot").is_some() {
+        return Ok(());
     }
 
     let monitor = app_handle
-        .primary_monitor()
-        .map_err(|error| format!("获取主显示器失败: {}", error))?
-        .ok_or("未找到主显示器")?;
+        .cursor_position()
+        .ok()
+        .and_then(|cursor| {
+            app_handle
+                .monitor_from_point(cursor.x, cursor.y)
+                .ok()
+                .flatten()
+        })
+        .or_else(|| app_handle.primary_monitor().ok().flatten())
+        .ok_or("未找到可捕获的显示器")?;
     let monitor_size = monitor.size();
     let monitor_pos = monitor.position();
     let cached_monitor = MonitorInfo {
@@ -2632,10 +2597,16 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
         scale: monitor.scale_factor(),
     };
 
-    // 截图和窗口枚举都属于阻塞式 Windows API。窗口枚举只服务智能吸附，
-    // 不应阻塞截图首帧；先等待屏幕捕获，窗口列表在后台完成后再写入缓存。
+    WindowManager::prepare_search_window_for_capture();
+    let generation = SCREENSHOT_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    clear_screenshot_resource_caches();
+
+    // Capture the desktop before creating the overlay. Window enumeration
+    // runs independently and only affects intelligent snapping.
     let window_list_task = tokio::task::spawn_blocking(get_all_windows);
-    let capture_task = tokio::task::spawn_blocking(capture_full_screen_to_base64);
+    let capture_monitor = cached_monitor.clone();
+    let capture_task =
+        tokio::task::spawn_blocking(move || capture_screen_gdi_optimized(&capture_monitor));
     let capture_result =
         match tokio::time::timeout(tokio::time::Duration::from_secs(5), capture_task).await {
             Ok(result) => result,
@@ -2656,9 +2627,8 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
     tokio::spawn(async move {
         match window_list_task.await {
             Ok(Ok(windows)) => {
-                if SCREENSHOT_GENERATION.load(Ordering::Acquire) == generation {
-                    info!("窗口列表已预加载到缓存 (窗口数: {})", windows.len());
-                    if let Ok(mut cached) = CACHED_WINDOW_LIST.lock() {
+                if let Ok(mut cached) = CACHED_WINDOW_LIST.lock() {
+                    if SCREENSHOT_GENERATION.load(Ordering::Acquire) == generation {
                         *cached = Some(windows);
                     }
                 }
@@ -2668,7 +2638,7 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
         }
     });
 
-    let (preview, background) = match capture_result {
+    let frame = match capture_result {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => {
             clear_screenshot_resource_caches();
@@ -2684,11 +2654,8 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
     if let Ok(mut cached) = CACHED_MONITOR_INFO.lock() {
         *cached = Some(cached_monitor.clone());
     }
-    if let Ok(mut cached) = SCREENSHOT_PREVIEW.lock() {
-        *cached = Some(preview);
-    }
-    if let Ok(mut cached) = SCREENSHOT_BACKGROUND.lock() {
-        *cached = Some(background);
+    if let Ok(mut cached) = SCREENSHOT_FRAME.lock() {
+        *cached = Some(Arc::new(frame));
     }
     info!(
         "截图资源准备完成: {}x{} @({},{}) scale:{}",
@@ -2699,27 +2666,11 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
         cached_monitor.scale
     );
 
-    // 在创建 WebView 前监听全局 ready，消除 build 与前端 emit 之间的竞态。
-    let ready = Arc::new(AtomicBool::new(false));
-    let ready_for_event = Arc::clone(&ready);
-    let app_for_ready = app_handle.clone();
+    // Register before loading the WebView, but only show after the physical
+    // bounds and the Windows animation setting are in place.
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     let ready_listener_id = app_handle.once("screenshot_ready", move |_| {
-        if SCREENSHOT_GENERATION.load(Ordering::Acquire) != generation {
-            return;
-        }
-        if let Some(window) = app_for_ready.get_webview_window("screenshot") {
-            info!(
-                "[Plugin:screenshot] frontend ready; showing generation={}",
-                generation
-            );
-            match WindowManager::restore_and_focus(&window) {
-                Ok(_) => ready_for_event.store(true, Ordering::Release),
-                Err(error) => warn!(
-                    "[Plugin:screenshot] frontend ready but show failed: {}",
-                    error
-                ),
-            }
-        }
+        let _ = ready_tx.send(());
     });
 
     let builder = WebviewWindowBuilder::new(
@@ -2728,14 +2679,21 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
         WebviewUrl::App("/#/screenshot".into()),
     )
     .title("截图")
-    .fullscreen(true)
-    .inner_size(monitor_size.width as f64, monitor_size.height as f64)
+    .position(
+        monitor_pos.x as f64 / cached_monitor.scale,
+        monitor_pos.y as f64 / cached_monitor.scale,
+    )
+    .inner_size(
+        monitor_size.width as f64 / cached_monitor.scale,
+        monitor_size.height as f64 / cached_monitor.scale,
+    )
     .resizable(false)
     .always_on_top(true)
     .skip_taskbar(true)
     .transparent(true)
     .shadow(false)
     .decorations(false)
+    .focused(false)
     .visible(false);
 
     let window = match builder.build() {
@@ -2747,6 +2705,35 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
             return Err(format!("创建截图窗口失败: {}", error));
         }
     };
+
+    // Builder bounds are logical. Place the undecorated overlay with exact desktop pixels
+    // after Windows has applied the destination monitor's DPI.
+    if let Err(error) = window
+        .set_position(*monitor_pos)
+        .and_then(|_| window.set_size(*monitor_size))
+    {
+        app_handle.unlisten(ready_listener_id);
+        let _ = window.destroy();
+        clear_screenshot_resource_caches();
+        return Err(format!("定位截图窗口失败: {}", error));
+    }
+
+    if let Ok(hwnd) = window.hwnd() {
+        use windows::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+        };
+        let disabled = BOOL(1);
+        if let Err(error) = unsafe {
+            DwmSetWindowAttribute(
+                HWND(hwnd.0),
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&disabled as *const BOOL).cast(),
+                std::mem::size_of::<BOOL>() as u32,
+            )
+        } {
+            warn!("[Plugin:screenshot] could not disable window transitions: {error}");
+        }
+    }
 
     let app_for_destroy = app_handle.clone();
     window.on_window_event(move |event| {
@@ -2769,33 +2756,24 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
         }
     });
 
-    let app_for_timeout = app_handle.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(tokio::time::Duration::from_secs(
-            SCREENSHOT_READY_TIMEOUT_SECS,
-        ))
-        .await;
-        if ready.load(Ordering::Acquire)
-            || SCREENSHOT_GENERATION.load(Ordering::Acquire) != generation
-        {
+        let ready =
+            tokio::time::timeout(Duration::from_secs(SCREENSHOT_READY_TIMEOUT_SECS), ready_rx)
+                .await;
+        if SCREENSHOT_GENERATION.load(Ordering::Acquire) != generation {
             return;
         }
-
-        warn!(
-            "[Plugin:screenshot] frontend ready timeout; destroying generation={}",
-            generation
-        );
-        app_for_timeout.unlisten(ready_listener_id);
-        if let Some(window) = app_for_timeout.get_webview_window("screenshot") {
-            let _ = window.set_ignore_cursor_events(false);
-            let _ = window.hide();
-            let _ = window.destroy();
+        if matches!(ready, Ok(Ok(()))) {
+            if let Err(error) = window.show() {
+                warn!("[Plugin:screenshot] could not show overlay: {error}");
+            } else {
+                let _ = window.set_focus();
+                return;
+            }
         }
-        clear_screenshot_resource_caches();
-        notify_screenshot_start_failed(
-            &app_for_timeout,
-            "截图界面初始化超时，已自动恢复，不会影响其他功能。",
-        );
+        app_handle.unlisten(ready_listener_id);
+        let _ = window.destroy();
+        notify_screenshot_start_failed(&app_handle, "截图界面启动失败，请稍后重试。");
     });
 
     Ok(())
@@ -2828,34 +2806,39 @@ pub fn get_window_info() -> Result<serde_json::Value, String> {
     }
 }
 
-// 获取预捕获的屏幕背景图像
+// Keep the text commands for older screenshot/recorder runtimes. Encoding is
+// performed on demand instead of delaying every capture's first frame.
 pub fn get_screenshot_background() -> Result<String, String> {
-    let bg = SCREENSHOT_BACKGROUND.lock().unwrap();
-    match bg.as_ref() {
-        Some(image) => {
-            if image.is_empty() {
-                Err("Screenshot background is being captured".to_string())
-            } else {
-                Ok(image.clone())
-            }
-        }
-        None => Err("No screenshot background available".to_string()),
-    }
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder;
+    let frame = get_screenshot_frame()?;
+    let width = u32::from_le_bytes(frame[..4].try_into().unwrap());
+    let height = u32::from_le_bytes(frame[4..8].try_into().unwrap());
+    let mut png = Vec::new();
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub)
+        .write_image(&frame[8..], width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|error| format!("Failed to encode screenshot PNG: {error}"))?;
+    Ok(general_purpose::STANDARD.encode(png))
 }
 
-// 获取截图预览图（JPEG格式，快速加载）
 pub fn get_screenshot_preview() -> Result<String, String> {
-    let preview = SCREENSHOT_PREVIEW.lock().unwrap();
-    match preview.as_ref() {
-        Some(image) => {
-            if image.is_empty() {
-                Err("Screenshot preview is being captured".to_string())
-            } else {
-                Ok(image.clone())
-            }
-        }
-        None => Err("No screenshot preview available".to_string()),
-    }
+    let frame = get_screenshot_frame()?;
+    let width = u32::from_le_bytes(frame[..4].try_into().unwrap());
+    let height = u32::from_le_bytes(frame[4..8].try_into().unwrap());
+    let longest = width.max(height);
+    let dimension = |side: u32| (u64::from(side) * 1280 / u64::from(longest)).max(1) as u32;
+    let rgb = image::RgbImage::from_fn(
+        width.min(dimension(width)),
+        height.min(dimension(height)),
+        |x, y| {
+            let source_x = u64::from(x) * u64::from(longest.max(1280)) / 1280;
+            let source_y = u64::from(y) * u64::from(longest.max(1280)) / 1280;
+            let offset = 8 + ((source_y * u64::from(width) + source_x) as usize) * 4;
+            image::Rgb(frame[offset..offset + 3].try_into().unwrap())
+        },
+    );
+    let jpeg = encode_rgb_as_jpeg(&rgb, rgb.width(), rgb.height(), 70)?;
+    Ok(general_purpose::STANDARD.encode(jpeg))
 }
 
 // 获取预缓存的窗口列表（用于快速截图初始化）
@@ -2878,20 +2861,13 @@ pub fn get_cached_monitor_info() -> Result<MonitorInfo, String> {
 
 // 清理截图背景缓存（窗口关闭时调用）
 pub fn clear_screenshot_background() {
-    {
-        let mut bg = SCREENSHOT_BACKGROUND.lock().unwrap();
-        *bg = None;
+    if let Ok(mut frame) = SCREENSHOT_FRAME.lock() {
+        *frame = None;
     }
-    {
-        let mut preview = SCREENSHOT_PREVIEW.lock().unwrap();
-        *preview = None;
-    }
-    info!("截图背景缓存已清理");
 }
 
 // 清理所有截图相关的缓存和状态（可选的深度清理）
 pub fn cleanup_screenshot_resources() {
-    SCREENSHOT_GENERATION.fetch_add(1, Ordering::AcqRel);
     clear_screenshot_resource_caches();
     info!("所有截图资源已清理");
 }
@@ -3220,13 +3196,15 @@ pub async fn create_pin_window(
     // 生成唯一的窗口标签
     let window_label = format!("pin_{}", uuid::Uuid::new_v4());
 
+    if width <= 0 || height <= 0 {
+        return Err("贴图窗口尺寸无效".into());
+    }
+    register_window_ready_listener(&app_handle, &window_label)?;
     // 存储图片数据到全局静态变量
     {
-        let mut data_map = PIN_IMAGE_DATA.lock().map_err(|e| {
-            let msg = format!("create_pin_window: 图片数据缓存锁定失败: {}", e);
-            error!("{}", msg);
-            msg
-        })?;
+        let mut data_map = PIN_IMAGE_DATA
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         data_map.insert(
             window_label.clone(),
             PinWindowData {
@@ -3237,48 +3215,22 @@ pub async fn create_pin_window(
         info!("图片数据已存储，窗口标签: {}", window_label);
     }
 
-    // 获取缩放因子
-    let scale_factor = if let Some(window) = app_handle.get_webview_window("screenshot") {
-        window.scale_factor().unwrap_or(1.0)
-    } else {
-        1.0
-    };
-
-    // 转换为逻辑像素
-    let is_ocr_mode = mode == "ocr";
-    let mut window_width = (width as f64) / scale_factor;
-    let mut window_height = (height as f64) / scale_factor;
-    let mut window_x = (x as f64) / scale_factor;
-    let mut window_y = (y as f64) / scale_factor;
-
-    if is_ocr_mode {
-        const OCR_WINDOW_WIDTH: f64 = 680.0;
-        const OCR_WINDOW_HEIGHT: f64 = 476.0;
-
-        if let Ok(Some(monitor)) = app_handle.primary_monitor() {
-            let monitor_scale = monitor.scale_factor();
-            let monitor_size = monitor.size();
-            let monitor_position = monitor.position();
-            let logical_monitor_width = monitor_size.width as f64 / monitor_scale;
-            let logical_monitor_height = monitor_size.height as f64 / monitor_scale;
-            let logical_monitor_x = monitor_position.x as f64 / monitor_scale;
-            let logical_monitor_y = monitor_position.y as f64 / monitor_scale;
-
-            window_width = OCR_WINDOW_WIDTH;
-            window_height = OCR_WINDOW_HEIGHT;
-            window_x = logical_monitor_x + (logical_monitor_width - window_width) / 2.0;
-            window_y = logical_monitor_y + (logical_monitor_height - window_height) / 2.0;
-        } else {
-            window_width = OCR_WINDOW_WIDTH;
-            window_height = OCR_WINDOW_HEIGHT;
-        }
-    }
+    // The capture client has already expanded and clamped OCR and image bounds.
+    let monitor = app_handle
+        .monitor_from_point(
+            f64::from(x) + f64::from(width) / 2.0,
+            f64::from(y) + f64::from(height) / 2.0,
+        )
+        .ok()
+        .flatten();
+    let scale = monitor.as_ref().map(|m| m.scale_factor()).unwrap_or(1.0);
+    let position = tauri::PhysicalPosition::new(x, y);
+    let size = tauri::PhysicalSize::new(width as u32, height as u32);
 
     let label_clone = window_label.clone();
     let app_handle_clone = app_handle.clone();
 
     let mode_clone = mode.clone();
-    register_window_ready_listener(&app_handle, &window_label)?;
     // 在单独的任务中创建窗口，避免阻塞
     let result = tokio::task::spawn_blocking(move || {
         let is_ocr = mode_clone == "ocr";
@@ -3288,8 +3240,8 @@ pub async fn create_pin_window(
             WebviewUrl::App("/#/pin".into()),
         )
         .title("贴图")
-        .inner_size(window_width, window_height)
-        .position(window_x, window_y)
+        .inner_size(size.width as f64 / scale, size.height as f64 / scale)
+        .position(position.x as f64 / scale, position.y as f64 / scale)
         .decorations(false)
         .always_on_top(true)
         .resizable(is_ocr)
@@ -3302,103 +3254,42 @@ pub async fn create_pin_window(
     })
     .await;
 
+    let clear_pending_data = || {
+        reset_window_ready_state(&app_handle, &window_label);
+        PIN_IMAGE_DATA
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&window_label);
+    };
     let window = match result {
-        Ok(Ok(w)) => {
-            info!("贴图窗口 build() 成功");
-            w
+        Ok(Ok(window)) => window,
+        Ok(Err(error)) => {
+            clear_pending_data();
+            return Err(format!("创建贴图窗口失败: {}", error));
         }
-        Ok(Err(e)) => {
-            reset_window_ready_state(&app_handle, &window_label);
-            let error_msg = format!("创建贴图窗口失败: {}", e);
-            error!("create_pin_window: {}", error_msg);
-            // 创建失败时清理数据
-            if let Err(lock_err) = PIN_IMAGE_DATA
-                .lock()
-                .map(|mut data| data.remove(&window_label))
-            {
-                error!("create_pin_window: 清理图片数据缓存失败: {}", lock_err);
-            }
-            return Err(error_msg);
-        }
-        Err(e) => {
-            reset_window_ready_state(&app_handle, &window_label);
-            let error_msg = format!("窗口创建任务失败: {}", e);
-            error!("create_pin_window: {}", error_msg);
-            if let Err(lock_err) = PIN_IMAGE_DATA
-                .lock()
-                .map(|mut data| data.remove(&window_label))
-            {
-                error!("create_pin_window: 清理图片数据缓存失败: {}", lock_err);
-            }
-            return Err(error_msg);
+        Err(error) => {
+            clear_pending_data();
+            return Err(format!("贴图窗口创建任务失败: {}", error));
         }
     };
-
-    info!("贴图窗口创建成功: {}", window_label);
-
-    WindowManager::restore_and_focus(&window)?;
-
-    // 立即发送图片数据到窗口（不等待前端请求）
-    let image_data = match PIN_IMAGE_DATA.lock() {
-        Ok(data_map) => data_map.get(&window_label).cloned(),
-        Err(e) => {
-            error!("create_pin_window: 读取图片数据缓存失败: {}", e);
-            None
-        }
-    };
-
-    if let Some(pin_data) = image_data {
-        info!(
-            "准备发送图片数据到窗口: {} bytes",
-            pin_data.image_data.len()
-        );
-        let label_for_emit = window_label.clone();
-        let app_for_emit = app_handle.clone();
-
-        // 多次尝试发送数据，确保前端已经准备好
-        tauri::async_runtime::spawn(async move {
-            // 初始延迟 800ms，确保前端页面已加载（处理快速操作场景）
-            tokio::time::sleep(tokio::time::Duration::from_millis(800)).await;
-
-            // 发送多次确保前端接收到（emit_to 成功不代表前端已监听）
-            for attempt in 1..=5 {
-                info!(
-                    "尝试第 {} 次发送图片数据到窗口: {}",
-                    attempt, label_for_emit
-                );
-
-                // 使用 emit_to 明确指定目标窗口
-                match app_for_emit.emit_to(&label_for_emit, "pin-window-data", pin_data.clone()) {
-                    Ok(_) => {
-                        info!("第 {} 次发送成功（emit_to），停止继续发送", attempt);
-                        // 成功后立即停止，避免前端重复渲染
-                        break;
-                    }
-                    Err(e) => {
-                        info!("第 {} 次发送失败: {}", attempt, e);
-                        if attempt < 5 {
-                            // 每次失败后等待 300ms 再重试
-                            tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-                        } else {
-                            info!("已尝试 5 次，放弃发送");
-                        }
-                    }
-                }
-            }
-        });
+    if let Err(error) = window
+        .set_position(position)
+        .and_then(|_| window.set_size(size))
+        .map_err(|e| e.to_string())
+        .and_then(|_| WindowManager::restore_and_focus(&window))
+    {
+        clear_pending_data();
+        let _ = window.destroy();
+        return Err(error);
     }
 
-    // 监听窗口关闭事件，清理数据
-    let label_for_cleanup = window_label.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::Destroyed = event {
-            if let Err(e) = PIN_IMAGE_DATA
-                .lock()
-                .map(|mut data| data.remove(&label_for_cleanup))
-            {
-                error!("create_pin_window: 窗口销毁时清理图片数据失败: {}", e);
-            }
-            info!("贴图窗口已关闭，清理数据: {}", label_for_cleanup);
+    // New and older pin clients also pull get_pin_window_data on mount.
+    // Look up the compatibility event payload only while its owner is alive.
+    let label_for_emit = window_label.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        if let Ok(Some(data)) = get_pin_window_data(label_for_emit.clone()) {
+            let _ = app_handle.emit_to(&label_for_emit, "pin-window-data", data);
         }
     });
 
@@ -3483,29 +3374,13 @@ pub fn get_all_windows() -> Result<Vec<WindowInfo>, String> {
                         && is_valid_window_title(&title)
                     {
                         let z_order = get_window_z_order(hwnd);
-                        let is_fullscreen = is_fullscreen_window(hwnd);
-
-                        // 如果是全屏窗口，将尺寸限制为屏幕尺寸
-                        let screen_width = GetSystemMetrics(SM_CXSCREEN);
-                        let screen_height = GetSystemMetrics(SM_CYSCREEN);
-                        let final_width = if is_fullscreen {
-                            screen_width.min(width)
-                        } else {
-                            width
-                        };
-                        let final_height = if is_fullscreen {
-                            screen_height.min(height)
-                        } else {
-                            height
-                        };
-                        let final_x = if is_fullscreen { 0 } else { rect.left };
-                        let final_y = if is_fullscreen { 0 } else { rect.top };
+                        let is_fullscreen = is_fullscreen_window(hwnd, &rect);
 
                         windows.push(WindowInfo {
-                            x: final_x,
-                            y: final_y,
-                            width: final_width,
-                            height: final_height,
+                            x: rect.left,
+                            y: rect.top,
+                            width,
+                            height,
                             title,
                             handle: hwnd.0 as isize,
                             z_order,
@@ -3576,51 +3451,23 @@ pub fn get_all_windows() -> Result<Vec<WindowInfo>, String> {
                     return false;
                 }
 
-                let mut rect = RECT::default();
-                if GetWindowRect(hwnd, &mut rect).is_ok() {
-                    let window_width = rect.right - rect.left;
-                    let window_height = rect.bottom - rect.top;
-                    let screen_width = GetSystemMetrics(SM_CXSCREEN);
-                    let screen_height = GetSystemMetrics(SM_CYSCREEN);
-
-                    // 允许全屏窗口略微超出屏幕尺寸（容差50px），因为全屏窗口可能包含边框
-                    let tolerance = 50;
-                    if window_width > screen_width + tolerance
-                        || window_height > screen_height + tolerance
-                    {
-                        return false;
-                    }
-                }
-
                 true
             }
 
-            unsafe fn is_fullscreen_window(hwnd: HWND) -> bool {
-                let mut rect = RECT::default();
-                if GetWindowRect(hwnd, &mut rect).is_err() {
-                    return false;
-                }
-
-                let screen_width = GetSystemMetrics(SM_CXSCREEN);
-                let screen_height = GetSystemMetrics(SM_CYSCREEN);
-
-                let window_width = rect.right - rect.left;
-                let window_height = rect.bottom - rect.top;
-
-                let size_threshold = 85;
-                let position_tolerance = 20;
-
-                let is_large_window = window_width >= screen_width * size_threshold / 100
-                    && window_height >= screen_height * size_threshold / 100;
-
-                let is_near_screen_edge =
-                    rect.left <= position_tolerance && rect.top <= position_tolerance;
-
-                let screen_coverage_x = (window_width as f64) / (screen_width as f64);
-                let screen_coverage_y = (window_height as f64) / (screen_height as f64);
-                let is_mostly_fullscreen = screen_coverage_x >= 0.9 && screen_coverage_y >= 0.9;
-
-                (is_large_window && is_near_screen_edge) || is_mostly_fullscreen
+            unsafe fn is_fullscreen_window(hwnd: HWND, rect: &RECT) -> bool {
+                use windows::Win32::Graphics::Gdi::{
+                    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+                };
+                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut info = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                GetMonitorInfoW(monitor, &mut info).as_bool()
+                    && rect.left <= info.rcMonitor.left
+                    && rect.top <= info.rcMonitor.top
+                    && rect.right >= info.rcMonitor.right
+                    && rect.bottom >= info.rcMonitor.bottom
             }
 
             // 辅助函数：检查是否为系统类名

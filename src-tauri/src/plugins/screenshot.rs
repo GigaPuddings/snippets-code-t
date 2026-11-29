@@ -40,6 +40,18 @@ pub fn close_and_destroy_screenshot_window(app_handle: AppHandle) -> Result<(), 
 }
 
 #[tauri::command]
+pub async fn read_screenshot_frame(
+    app_handle: AppHandle,
+    window: tauri::Window,
+) -> Result<tauri::ipc::Response, String> {
+    require_screenshot_plugin(&app_handle)?;
+    if window.label() != "screenshot" {
+        return Err("Screenshot overlay required".into());
+    }
+    crate::window::read_screenshot_frame()
+}
+
+#[tauri::command]
 pub fn get_screenshot_background(app_handle: AppHandle) -> Result<String, String> {
     require_screenshot_plugin(&app_handle)?;
     if let Some(result) = try_screenshot_backend(
@@ -256,47 +268,77 @@ pub async fn save_pin_image(app_handle: AppHandle, image_data: String) -> Result
 }
 
 #[tauri::command]
-pub fn get_all_windows(app_handle: AppHandle) -> Result<Vec<WindowInfo>, String> {
-    require_screenshot_plugin(&app_handle)?;
-    if let Some(result) =
-        try_screenshot_backend(&app_handle, "get_all_windows", serde_json::Value::Null)?
-    {
-        return Ok(result);
-    }
-    crate::window::get_all_windows()
+pub async fn get_all_windows(app_handle: AppHandle) -> Result<Vec<WindowInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        require_screenshot_plugin(&app_handle)?;
+        if let Some(result) =
+            try_screenshot_backend(&app_handle, "get_all_windows", serde_json::Value::Null)?
+        {
+            return Ok(result);
+        }
+        crate::window::get_all_windows()
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn get_ui_element_at_point(
+pub async fn get_ui_element_at_point(
     app_handle: AppHandle,
     window_handle: isize,
     x: i32,
     y: i32,
 ) -> Result<Option<UiElementInfo>, String> {
-    require_screenshot_plugin(&app_handle)?;
-    if let Some(result) = try_screenshot_backend(
-        &app_handle,
-        "get_ui_element_at_point",
-        serde_json::json!({
-            "windowHandle": window_handle,
-            "x": x,
-            "y": y
-        }),
-    )? {
-        return Ok(result);
-    }
-    crate::window::get_ui_element_at_point(window_handle, x, y)
+    // UI Automation may wait on another application's accessibility provider.
+    tauri::async_runtime::spawn_blocking(move || {
+        require_screenshot_plugin(&app_handle)?;
+        if let Some(result) = try_screenshot_backend(
+            &app_handle,
+            "get_ui_element_at_point",
+            serde_json::json!({
+                "windowHandle": window_handle,
+                "x": x,
+                "y": y
+            }),
+        )? {
+            return Ok(result);
+        }
+        crate::window::get_ui_element_at_point(window_handle, x, y)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 pub async fn recognize_text_from_image(
     app_handle: AppHandle,
+    window: tauri::Window,
+    request_id: Option<String>,
     image_data: String,
     engine: Option<String>,
     language: Option<String>,
 ) -> Result<crate::ocr::OcrRecognizeResult, String> {
     require_screenshot_plugin(&app_handle)?;
-    crate::ocr::recognize_text_from_image(app_handle, image_data, engine, language).await
+    crate::ocr::recognize_text_from_image(
+        app_handle,
+        window.label().into(),
+        request_id,
+        image_data,
+        engine,
+        language,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn cancel_screenshot_ocr(
+    app_handle: AppHandle,
+    window: tauri::Window,
+    request_id: String,
+) -> Result<(), String> {
+    require_screenshot_plugin(&app_handle)?;
+    crate::ocr::cancel_request(window.label(), &request_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -313,8 +355,9 @@ pub fn append_ocr_diagnostic_log(
     message: String,
     data: Option<String>,
 ) -> Result<(), String> {
-    require_screenshot_plugin(&app_handle)?;
-    crate::ocr::append_ocr_diagnostic_log(app_handle, message, data)
+    // Older runtimes send arbitrary text to this command. Do not persist the payload.
+    drop((message, data));
+    require_screenshot_plugin(&app_handle)
 }
 
 #[tauri::command]

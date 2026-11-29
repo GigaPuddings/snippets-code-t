@@ -1,16 +1,30 @@
 <template>
-  <div class="screenshot-container" ref="containerRef">
-    <!-- 遮罩层 -->
-    <div v-if="state.selectionRect" class="mask-layers">
-      <div class="mask-top" :style="topMaskStyle"></div>
-      <div class="mask-bottom" :style="bottomMaskStyle"></div>
-      <div class="mask-left" :style="leftMaskStyle"></div>
-      <div class="mask-right" :style="rightMaskStyle"></div>
-    </div>
-    <div v-else class="mask-full"></div>
-
+  <div class="screenshot-container" @mousedown.capture="commitOutsideEditor">
     <!-- 画布 -->
     <canvas ref="canvasRef" class="drawing-canvas"></canvas>
+    <div
+      v-if="state.isFraming && state.selectionRect"
+      class="framing-mask"
+      :style="selectionStyle"
+      aria-hidden="true"
+    ></div>
+    <div
+      v-if="translation?.isVisible && sourceLines.length && state.selectionRect"
+      ref="sourceTextRef"
+      class="source-text-layer"
+      :style="selectionStyle"
+      role="region"
+      tabindex="0"
+      :aria-label="$t('pin.selectableTextView')"
+    >
+      <span
+        v-for="(line, index) in sourceLines"
+        :key="index"
+        :style="line.style"
+      >
+        {{ line.text }}
+      </span>
+    </div>
 
     <!-- 尺寸信息 -->
     <div
@@ -34,7 +48,16 @@
       :current-text-size="state.textSize"
       :current-mosaic-size="state.mosaicSize"
       :current-selection-corner-radius="state.selectionCornerRadius"
-      :can-undo="state.hasAnnotations"
+      :busy="!!pendingAction"
+      :current-mosaic-mode="state.mosaicMode"
+      :can-export-translation="
+        !!translation?.blocks.length &&
+        !translation?.isLoading &&
+        !translation?.errorMessage
+      "
+      :translation-loading="!!translation?.isLoading"
+      :target-preference="state.targetPreference"
+      :can-undo="state.canUndo"
       :can-redo="state.canRedo"
       :can-delete="!!state.selectedAnnotation"
       :current-translate-engine="translateEngine"
@@ -44,6 +67,11 @@
       @opacity-change="handleOpacityChange"
       @text-size-change="handleTextSizeChange"
       @mosaic-size-change="handleMosaicSizeChange"
+      @mosaic-mode-change="(mode) => screenshotManager?.updateMosaicMode(mode)"
+      @target-change="
+        (target) => screenshotManager?.setTranslationTarget(target)
+      "
+      @translate="screenshotManager?.executeTranslation()"
       @selection-corner-radius-change="handleSelectionCornerRadiusChange"
       @translate-engine-change="handleTranslateEngineChange"
       @undo="handleUndo"
@@ -51,36 +79,122 @@
       @delete="handleDelete"
       @save="handleSave"
       @confirm="handleConfirm"
-      @cancel="handleCancel"
-    />
-
-    <!-- 加载提示 - 仅在初始化时显示 -->
-    <div v-if="isLoading" class="loading-overlay">
-      <div class="loading-spinner"></div>
-      <p>{{ $t('screenshotTool.loading') }}</p>
+      @cancel="closeWindow"
+    >
+      <section
+        v-if="translation?.isVisible"
+        class="capture-feedback"
+        :aria-label="m('screenshot.reading')"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <span role="status" class="grow">{{ translationStatus }}</span>
+          <button
+            v-if="
+              !translation.isLoading &&
+              (translation.partialFailureCount || translation.errorMessage)
+            "
+            type="button"
+            @click="
+              translation.partialFailureCount
+                ? screenshotManager?.retryFailedTranslation()
+                : screenshotManager?.executeTranslation()
+            "
+          >
+            {{
+              translation.partialFailureCount
+                ? m('screenshot.retryFailed')
+                : $t('common.retry')
+            }}
+          </button>
+          <button
+            type="button"
+            @click="screenshotManager?.clearTranslationOverlay()"
+          >
+            {{
+              translation.isLoading ? $t('screenshot.cancel') : $t('pin.close')
+            }}
+          </button>
+        </div>
+        <p
+          v-if="translation.partialFailureCount && translation.errorMessage"
+          class="mt-1"
+        >
+          {{ translation.errorMessage }}
+        </p>
+        <div
+          v-if="translation.readingText"
+          ref="translatedTextRef"
+          tabindex="0"
+          class="reading-text"
+        >
+          {{ translation.readingText }}
+        </div>
+        <details v-if="unpositionedSource" class="mt-1">
+          <summary class="cursor-pointer">
+            {{ m('screenshot.originalTranscript') }}
+          </summary>
+          <div tabindex="0" class="reading-text">{{ unpositionedSource }}</div>
+        </details>
+      </section>
+      <p
+        v-if="pendingAction || actionError"
+        class="capture-feedback"
+        role="status"
+      >
+        {{ actionError || m('screenshot.working', { action: pendingAction }) }}
+      </p>
+    </ToolbarSection>
+    <div
+      v-if="state.backgroundError"
+      class="capture-feedback absolute top-4 left-1/2 z-30 -translate-x-1/2"
+      role="alert"
+    >
+      {{ m('screenshot.captureFailed') }}
+      <button type="button" @click="closeWindow">{{ $t('pin.close') }}</button>
     </div>
 
     <!-- 文字输入框 -->
     <div
       v-if="isTextInputVisible"
+      ref="editorRef"
+      @focusout="onEditorFocusOut"
       class="text-input-container"
+      :class="{ 'marker-editor': isEditingMarker }"
       :style="textInputStyle"
     >
       <input
+        v-if="isEditingMarker"
+        ref="markerInputRef"
+        v-model="markerNumber"
+        class="marker-badge-input"
+        :style="markerBadgeStyle"
+        type="text"
+        inputmode="numeric"
+        pattern="[1-9][0-9]*"
+        required
+        :aria-label="m('screenshot.markerNumber')"
+        :title="m('screenshot.markerNumber')"
+      />
+      <textarea
         ref="textInputRef"
         v-model="textInput"
-        type="text"
+        :rows="Math.min(8, textInput.split('\n').length)"
+        :aria-label="$t('screenshot.text')"
+        wrap="off"
+        :cols="
+          isEditingMarker
+            ? Math.min(24, Math.max(4, Array.from(textInput).length + 1))
+            : 20
+        "
         class="text-input"
         :style="{
           color: textInputColor,
           fontFamily: TEXT_FONT_FAMILY,
           fontSize: textInputFontSize + 'px',
-          height: textInputFontSize + 'px',
-          lineHeight: textInputFontSize + 'px'
+          lineHeight: '1.25'
         }"
-        @blur="confirmTextInput"
         autofocus
-      />
+      ></textarea>
     </div>
   </div>
 </template>
@@ -98,16 +212,43 @@ import { Window } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { ScreenshotManager } from './core/ScreenshotManager';
+import {
+  copyTranslationText,
+  selectTranslationText
+} from './utils/translationSelection';
 import type { BaseAnnotation } from './core/BaseAnnotation';
-import { ToolType, ColorInfo } from './core/types';
+import {
+  ToolType,
+  type ColorInfo,
+  type TranslationOverlay
+} from './core/types';
 import { getTextOrigin, TEXT_FONT_FAMILY } from './annotations/TextAnnotation';
-import { getMarkerTextOrigin } from './annotations/MarkerAnnotation';
+import {
+  getMarkerRadius,
+  getMarkerTextOrigin
+} from './annotations/MarkerAnnotation';
+import {
+  createOcrTextMeasurer,
+  OCR_TEXT_FONT_FAMILY,
+  OCR_TEXT_FONT_SIZE
+} from '../../utils/ocrTextMetrics';
 import ToolbarSection from './components/ToolbarSection.vue';
+import { useI18n } from 'vue-i18n';
+import { captureMessages } from './components/messages';
 import { logger } from '@/utils/logger';
 
 // 组件引用
 const canvasRef = ref<HTMLCanvasElement>();
-const textInputRef = ref<HTMLInputElement>();
+const { t: m } = useI18n({
+  useScope: 'local',
+  messages: captureMessages,
+  missingWarn: false,
+  fallbackWarn: false
+});
+const textInputRef = ref<HTMLTextAreaElement>();
+const editorRef = ref<HTMLElement>();
+const markerInputRef = ref<HTMLInputElement>();
+const markerNumber = ref('1');
 const toolbarRef = ref<InstanceType<typeof ToolbarSection> | null>(null);
 const appWindow = ref<Window | null>(null);
 
@@ -120,16 +261,67 @@ const isTextInputVisible = ref(false);
 const textInput = ref('');
 const textInputPosition = ref({ x: 0, y: 0 });
 const textInputFontSize = ref(16);
-const isLoading = ref(false); // 不显示加载状态，让用户可以立即开始截图
+const pendingAction = ref('');
+const actionError = ref('');
+const translation = shallowRef<TranslationOverlay>();
+const sourceTextRef = ref<HTMLElement>();
+const translatedTextRef = ref<HTMLElement>();
+const sourceBlocks = computed(() => translation.value?.sourceBlocks);
+const sourceLines = computed(() => {
+  const measure = createOcrTextMeasurer();
+  return (sourceBlocks.value || []).map((block) => {
+    const width = measure.width(block.text);
+    return {
+      text: block.text,
+      style: {
+        left: `${block.x}px`,
+        top: `${block.y}px`,
+        font: `${OCR_TEXT_FONT_SIZE}px/${OCR_TEXT_FONT_SIZE}px ${OCR_TEXT_FONT_FAMILY}`,
+        transform: `scale(${width ? block.width / width : 1}, ${block.height / OCR_TEXT_FONT_SIZE})`
+      }
+    };
+  });
+});
+const unpositionedSource = computed(() =>
+  translation.value?.unpositionedParagraphs?.map((p) => p.text).join('\n\n')
+);
+const translationStatus = computed(() => {
+  const overlay = translation.value;
+  if (!overlay) return '';
+  if (overlay.partialFailureCount)
+    return m('screenshot.failedParagraphs', {
+      count: overlay.partialFailureCount
+    });
+  if (overlay.errorMessage) return overlay.errorMessage;
+  if (overlay.total)
+    return m('screenshot.progress', {
+      done: overlay.completed || 0,
+      total: overlay.total
+    });
+  if (!overlay.isLoading) return m('screenshot.reading');
+  if (overlay.loadingStage === 'starting-service')
+    return m('screenshotTool.startingAi');
+  if (overlay.loadingStage === 'translating')
+    return m('screenshotTool.translatingWithAi');
+  return m('screenshotTool.recognizingTranslation');
+});
+let userChangedEngine = false;
+let blurTimer: ReturnType<typeof setTimeout> | undefined;
 const translateEngine = ref<'google' | 'bing' | 'offline' | 'local-ai'>('bing'); // 翻译引擎
 const toolbarSize = ref({ width: 590, height: 50 });
 let isClosing = false;
 const editingAnnotation = shallowRef<BaseAnnotation | null>(null);
 
 // 响应式状态
-const state = ref({
-  selectionRect: null as any,
-  annotations: [] as any[],
+const state = shallowRef<ReturnType<ScreenshotManager['getState']>>({
+  selectionRect: null,
+  isFraming: false,
+  annotations: [],
+  backgroundError: false,
+  canUndo: false,
+  mosaicMode: 'pixelate',
+  targetPreference: 'auto',
+  nextMarkerNumber: 1,
   currentTool: ToolType.Select,
   currentStyle: { color: '#ff4444', lineWidth: 3, opacity: 1 },
   textSize: 16,
@@ -138,7 +330,7 @@ const state = ref({
   hasSelection: false,
   hasAnnotations: false,
   canRedo: false,
-  selectedAnnotation: null as any,
+  selectedAnnotation: null,
   isDrawing: false // 将绘制状态也放到响应式状态中
 });
 
@@ -148,48 +340,15 @@ const unlistenCloseRequested = ref<() => void>();
 // 计算属性 - 从状态获取绘制状态
 const isDrawing = computed(() => state.value.isDrawing);
 
-// 计算属性 - 遮罩样式
-const topMaskStyle = computed(() => {
-  if (!state.value.selectionRect) return {};
-  const { y } = state.value.selectionRect;
+const selectionStyle = computed(() => {
+  const box = state.value.selectionRect;
+  if (!box) return {};
   return {
-    top: '0',
-    left: '0',
-    right: '0',
-    height: `${y}px`
-  };
-});
-
-const bottomMaskStyle = computed(() => {
-  if (!state.value.selectionRect) return {};
-  const { y, height } = state.value.selectionRect;
-  return {
-    top: `${y + height}px`,
-    left: '0',
-    right: '0',
-    bottom: '0'
-  };
-});
-
-const leftMaskStyle = computed(() => {
-  if (!state.value.selectionRect) return {};
-  const { x, y, height } = state.value.selectionRect;
-  return {
-    top: `${y}px`,
-    left: '0',
-    width: `${x}px`,
-    height: `${height}px`
-  };
-});
-
-const rightMaskStyle = computed(() => {
-  if (!state.value.selectionRect) return {};
-  const { x, y, width, height } = state.value.selectionRect;
-  return {
-    top: `${y}px`,
-    left: `${x + width}px`,
-    right: '0',
-    height: `${height}px`
+    left: `${box.x}px`,
+    top: `${box.y}px`,
+    width: `${box.width}px`,
+    height: `${box.height}px`,
+    borderRadius: `${state.value.selectionCornerRadius}px`
   };
 });
 
@@ -289,12 +448,28 @@ const textInputColor = computed(
     state.value.currentStyle.color
 );
 
+const isEditingMarker = computed(
+  () => editingAnnotation.value?.getData().type === ToolType.Marker
+);
+const markerBadgeStyle = computed(() => {
+  const size = textInputFontSize.value;
+  const radius = getMarkerRadius(size);
+  const origin = getMarkerTextOrigin(textInputPosition.value, size);
+  return {
+    left: `${textInputPosition.value.x - origin.x - radius}px`,
+    top: `${textInputPosition.value.y - origin.y - radius}px`,
+    width: `${2 * radius}px`,
+    height: `${2 * radius}px`,
+    fontSize: `${Math.min(size, (radius * 2.8) / Math.max(1, markerNumber.value.length))}px`,
+    fontFamily: TEXT_FONT_FAMILY
+  };
+});
+
 // 文字输入框样式
 const textInputStyle = computed(() => {
-  const origin =
-    editingAnnotation.value?.getData().type === ToolType.Marker
-      ? getMarkerTextOrigin(textInputPosition.value, textInputFontSize.value)
-      : getTextOrigin(textInputPosition.value);
+  const origin = isEditingMarker.value
+    ? getMarkerTextOrigin(textInputPosition.value, textInputFontSize.value)
+    : getTextOrigin(textInputPosition.value);
   return {
     '--text-accent-color': textInputColor.value,
     left: `${origin.x}px`,
@@ -304,35 +479,13 @@ const textInputStyle = computed(() => {
 
 // 事件处理函数
 const handleToolSelect = (tool: ToolType) => {
-  // 贴图工具特殊处理：如果有选区，立即执行贴图操作
-  if (tool === ToolType.Pin && state.value.selectionRect) {
-    handlePin();
+  if (pendingAction.value) return;
+  actionError.value = '';
+  if (tool === ToolType.Pin || tool === ToolType.Ocr) {
+    void runOutput(tool === ToolType.Pin ? 'pin' : 'ocr');
     return;
   }
-
-  if (tool === ToolType.Ocr && state.value.selectionRect) {
-    handleOcr();
-    return;
-  }
-
   screenshotManager?.setTool(tool);
-};
-
-// 处理贴图操作
-const handlePin = async () => {
-  try {
-    await screenshotManager?.createPinWindow();
-  } catch (error) {
-    logger.error('[截图] 创建贴图失败', error);
-  }
-};
-
-const handleOcr = async () => {
-  try {
-    await screenshotManager?.createOcrPinWindow();
-  } catch (error) {
-    logger.error('[截图] 创建文字识别贴图失败', error);
-  }
 };
 
 const handleColorChange = (color: string) => {
@@ -362,10 +515,9 @@ const handleSelectionCornerRadiusChange = (radius: number) => {
 const handleTranslateEngineChange = (
   engine: 'google' | 'bing' | 'offline' | 'local-ai'
 ) => {
+  userChangedEngine = true;
   translateEngine.value = engine;
   screenshotManager?.setTranslationEngine(engine);
-  // 选择引擎后执行翻译
-  screenshotManager?.executeTranslation();
 };
 
 const handleUndo = () => {
@@ -380,41 +532,44 @@ const handleDelete = () => {
   screenshotManager?.deleteSelectedAnnotation();
 };
 
-const handleSave = async () => {
+const runOutput = async (
+  action: 'copy' | 'save' | 'pin' | 'ocr',
+  translated = false
+) => {
+  const manager = screenshotManager;
+  if (
+    !manager ||
+    !state.value.selectionRect ||
+    pendingAction.value ||
+    isClosing
+  )
+    return;
+  const label = m('screenshot.' + action);
+  pendingAction.value = label;
+  actionError.value = '';
+  clearTimeout(blurTimer);
   try {
-    await screenshotManager?.processScreenshot('save');
-    closeWindow();
-  } catch (error: any) {
-    const errorMessage = error?.message || error?.toString() || '保存失败';
-
-    // 如果是用户取消保存，不显示错误
+    if (action === 'pin') await manager.createPinWindow();
+    else if (action === 'ocr') await manager.createOcrPinWindow();
+    else await manager.processScreenshot(action, translated);
+    await closeWindow();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
     if (
-      errorMessage.includes('保存已取消') ||
-      errorMessage.includes('cancelled')
-    ) {
-      return;
-    }
-
-    logger.error('保存截图时发生错误', errorMessage);
+      action !== 'save' ||
+      !/SAVE_CANCELLED|cancel[le]+d|保存已取消/i.test(message)
+    )
+      actionError.value = m('screenshot.failedAction', {
+        action: label,
+        error: message
+      });
+  } finally {
+    pendingAction.value = '';
   }
 };
 
-const handleConfirm = async () => {
-  try {
-    await screenshotManager?.processScreenshot('copy');
-    closeWindow();
-  } catch (error) {}
-};
-
-const handleCancel = () => {
-  // // 如果翻译覆盖层正在显示，先清除翻译覆盖层而不是关闭窗口
-  // const translationState = screenshotManager?.getTranslationState()
-  // if (translationState?.isVisible || translationState?.isLoading) {
-  //   screenshotManager?.clearTranslationOverlay()
-  //   return
-  // }
-  closeWindow();
-};
+const handleSave = (translated = false) => runOutput('save', translated);
+const handleConfirm = (translated = false) => runOutput('copy', translated);
 
 const startTextInput = (
   position: { x: number; y: number },
@@ -439,6 +594,9 @@ const startTextInput = (
 
   isTextInputVisible.value = true;
   editingAnnotation.value = existingAnnotation || null;
+  markerNumber.value = String(
+    existingAnnotation?.getData().markerNumber || state.value.nextMarkerNumber
+  );
 
   // 如果是编辑模式，隐藏原始注释
   if (existingAnnotation) {
@@ -453,11 +611,14 @@ const startTextInput = (
   }
 
   nextTick(() => {
-    textInputRef.value?.focus();
-    // 如果是编辑模式，选中所有文字
-    if (editingAnnotation.value) {
-      textInputRef.value?.select();
-    }
+    const center = textInputPosition.value;
+    const onBadge =
+      isEditingMarker.value &&
+      Math.hypot(position.x - center.x, position.y - center.y) <=
+        getMarkerRadius(textInputFontSize.value) + 2;
+    const field = onBadge ? markerInputRef.value : textInputRef.value;
+    field?.focus();
+    if (editingAnnotation.value) field?.select();
   });
 };
 
@@ -470,7 +631,10 @@ const confirmTextInput = () => {
       // 更新已有的文字标注
       screenshotManager?.updateTextAnnotation(
         annotation,
-        textInput.value.trim()
+        isMarker ? textInput.value.replace(/\r?\n/g, ' ') : textInput.value,
+        isMarker && /^[1-9]\d*$/.test(markerNumber.value)
+          ? Number(markerNumber.value)
+          : undefined
       );
     } else {
       // 创建新的文字标注
@@ -498,123 +662,122 @@ const cancelTextInput = () => {
   editingAnnotation.value = null;
 };
 
-// 处理颜色取样
-const handleColorPicked = (colorInfo: ColorInfo) => {
-  // 自动复制HEX值到剪贴板
-  if (navigator.clipboard) {
-    navigator.clipboard.writeText(colorInfo.hex).catch((error) => {
-      logger.error('[截图] 复制颜色到剪贴板失败', error);
-    });
+const onEditorFocusOut = (event: FocusEvent) => {
+  if (!editorRef.value?.contains(event.relatedTarget as Node | null))
+    confirmTextInput();
+};
+function commitOutsideEditor(event: MouseEvent) {
+  if (
+    isTextInputVisible.value &&
+    !editorRef.value?.contains(event.target as Node)
+  )
+    confirmTextInput();
+}
+
+const handleColorPicked = async (color: ColorInfo, format: 'hex' | 'rgb') => {
+  const value =
+    format === 'hex'
+      ? color.hex
+      : `rgb(${color.rgb.r}, ${color.rgb.g}, ${color.rgb.b})`;
+  try {
+    await navigator.clipboard.writeText(value);
+    actionError.value = '';
+  } catch (error) {
+    actionError.value = m('pin.copyFailed');
+    throw error;
   }
 };
 
-// 键盘事件处理
 const handleKeydown = (event: KeyboardEvent) => {
-  // 禁用系统快捷键
-  if (
-    event.key === 'Meta' ||
-    event.key === 'Win' ||
-    (event.altKey && event.key === 'Tab') ||
-    (event.altKey && event.key === 'F4')
-  ) {
-    event.preventDefault();
-    event.stopPropagation();
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229)
     return;
-  }
-
-  // 如果文字输入框聚焦，允许所有输入（除了系统快捷键）
   if (
     isTextInputVisible.value &&
-    document.activeElement === textInputRef.value
+    editorRef.value?.contains(event.target as Node)
   ) {
-    if (event.isComposing || event.keyCode === 229) return;
-    // Escape 键关闭输入框
-    if (event.key === 'Escape') {
-      cancelTextInput();
-      event.preventDefault();
-      return;
-    }
-    // Enter 键确认输入
-    if (event.key === 'Enter') {
+    if (event.key === 'Escape') cancelTextInput();
+    else if (
+      event.key === 'Enter' &&
+      (!event.shiftKey ||
+        editingAnnotation.value?.getData().type === ToolType.Marker)
+    ) {
+      if (
+        isEditingMarker.value &&
+        (!markerInputRef.value?.validity.valid ||
+          !Number.isSafeInteger(Number(markerNumber.value)))
+      ) {
+        markerInputRef.value?.focus();
+        markerInputRef.value?.select();
+        event.preventDefault();
+        return;
+      }
       confirmTextInput();
-      event.preventDefault();
-      return;
-    }
-    // Tab 键：阻止默认行为（避免焦点移动导致窗口关闭）
-    if (event.key === 'Tab') {
-      event.preventDefault();
-      return;
-    }
-    // 其他键（方向键、字母、数字等）允许正常输入
-    // 不阻止事件传播，让输入框正常处理
-    return;
-  }
-
-  // 未选中区域时
-  if (!state.value.selectionRect) {
-    if (event.key === 'Escape') {
-      closeWindow();
-      return;
-    }
-    if (screenshotManager?.handleKeyDown(event)) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
-    // 屏蔽其他所有键盘事件，但不关闭窗口
+    } else return;
     event.preventDefault();
-    event.stopPropagation();
     return;
   }
-
-  // 已选中区域时，让ScreenshotManager先处理特殊键盘事件（取色器的Q/Shift）
+  if (event.key === 'Escape') {
+    if (toolbarRef.value?.closeMenu(true)) event.preventDefault();
+    else if (pendingAction.value) return;
+    else if (translation.value?.isVisible)
+      screenshotManager?.clearTranslationOverlay();
+    else void closeWindow();
+    return;
+  }
+  if (pendingAction.value || isClosing) return;
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  const key = event.key.toLowerCase();
+  const mod = event.ctrlKey || event.metaKey;
+  if (
+    translation.value?.isVisible &&
+    mod &&
+    key === 'a' &&
+    !event.altKey &&
+    !event.shiftKey
+  ) {
+    selectTranslationText(
+      event,
+      translatedTextRef.value ?? sourceTextRef.value
+    );
+    return;
+  }
+  if (state.value.selectionRect && mod && key === 's') {
+    event.preventDefault();
+    void handleSave();
+    return;
+  }
+  if (
+    target?.closest(
+      'input, select, textarea, summary, [contenteditable="true"], [role="menu"], .reading-text, .source-text-layer'
+    )
+  )
+    return;
+  if (
+    target?.closest('button') &&
+    (key === 'enter' || key === ' ' || key.startsWith('arrow'))
+  )
+    return;
   if (screenshotManager?.handleKeyDown(event)) {
     event.preventDefault();
     return;
   }
-
-  const isMacLike = navigator.platform.toLowerCase().includes('mac');
-  const isPrimaryModifierPressed = isMacLike ? event.metaKey : event.ctrlKey;
-
-  if (isPrimaryModifierPressed && event.key.toLowerCase() === 'z') {
-    if (event.shiftKey) {
-      handleRedo();
-    } else {
-      handleUndo();
-    }
-    event.preventDefault();
-    return;
-  }
-
-  if (!isMacLike && event.ctrlKey && event.key.toLowerCase() === 'y') {
-    handleRedo();
-    event.preventDefault();
-    return;
-  }
-
-  // 处理功能键
-  if (event.key === 'Escape') {
-    // // 如果翻译覆盖层正在显示，先清除翻译覆盖层而不是关闭窗口
-    // const translationState = screenshotManager?.getTranslationState()
-    // if (translationState?.isVisible || translationState?.isLoading) {
-    //   screenshotManager?.clearTranslationOverlay()
-    //   event.preventDefault()
-    //   return
-    // }
-    closeWindow();
-    return;
-  } else if (event.key === 'Delete' || event.key === 'Backspace') {
-    handleDelete();
-    event.preventDefault();
-    return;
-  }
-
-  // 其他键盘事件：阻止默认行为，但不关闭窗口
-  // 这样可以避免意外按键导致截图窗口关闭
-  if (!['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) {
-    event.preventDefault();
-  }
+  if (!state.value.selectionRect) return;
+  if (mod && key === 'z') event.shiftKey ? handleRedo() : handleUndo();
+  else if (mod && key === 'y') handleRedo();
+  else if (
+    (mod && key === 'c' && !document.getSelection()?.toString()) ||
+    key === 'enter'
+  )
+    void handleConfirm();
+  else if (key === 'delete' || key === 'backspace') handleDelete();
+  else return;
+  event.preventDefault();
 };
+
+function handleCopy(event: ClipboardEvent): void {
+  if (translation.value?.isVisible)
+    copyTranslationText(event, translatedTextRef.value ?? sourceTextRef.value);
+}
 
 // 关闭窗口
 const closeWindow = async () => {
@@ -625,49 +788,17 @@ const closeWindow = async () => {
   screenshotManager?.destroy();
   screenshotManager = null;
 
-  // 清理后台截图缓存和相关资源，释放内存
-  try {
-    await invoke('cleanup_screenshot_resources');
-  } catch (error) {
-    // 如果深度清理失败，尝试基本清理
-    try {
-      await invoke('clear_screenshot_background');
-    } catch (fallbackError) {
-      logger.error('[截图] 清理后台缓存失败', fallbackError);
-    }
-  }
-
-  // 清理前端状态
-  state.value = {
-    selectionRect: null,
-    annotations: [],
-    currentTool: ToolType.Select,
-    currentStyle: { color: '#ff4444', lineWidth: 3, opacity: 1 },
-    textSize: 16,
-    mosaicSize: 8,
-    selectionCornerRadius: 0,
-    hasSelection: false,
-    hasAnnotations: false,
-    canRedo: false,
-    selectedAnnotation: null,
-    isDrawing: false
-  };
-
-  // 清理文字输入状态
+  clearTimeout(blurTimer);
   isTextInputVisible.value = false;
-  textInput.value = '';
+  translation.value = undefined;
   editingAnnotation.value = null;
-
-  // 清理其他状态
-  isLoading.value = false;
-  showSizeInfo.value = true;
 
   // 关闭并销毁窗口，避免仅隐藏导致任务管理器残留
   try {
     await invoke('close_and_destroy_screenshot_window');
   } catch (error) {
     logger.error('[截图] 销毁截图窗口失败，回退到 close()', error);
-    await appWindow.value?.close();
+    await appWindow.value?.destroy();
   } finally {
     isClosing = false;
   }
@@ -678,6 +809,8 @@ const handleStateChange = () => {
   const newState = screenshotManager?.getState();
   if (newState) {
     state.value = newState;
+    const overlay = screenshotManager?.getTranslationState();
+    translation.value = overlay?.isVisible ? { ...overlay } : undefined;
   }
 };
 
@@ -700,73 +833,63 @@ onMounted(async () => {
 
   appWindow.value = new Window('screenshot');
 
-  // 后端已在创建 WebView 前准备好背景；先完成管理器和退出监听，再声明 ready。
-  screenshotManager = new ScreenshotManager(
+  const manager = new ScreenshotManager(
     canvasRef.value,
     handleStateChange,
     startTextInput,
     handleColorPicked
   );
+  screenshotManager = manager;
   handleStateChange();
 
   // 添加键盘事件监听
   document.addEventListener('keydown', handleKeydown);
+  document.addEventListener('copy', handleCopy);
   window.addEventListener('resize', updateToolbarSize);
   window.addEventListener('screenshot-toolbar-resize', handleToolbarResize);
 
-  // 监听后端主动请求关闭截图窗口
-  unlistenCloseRequested.value = await listen(
-    'screenshot-close-requested',
-    () => {
-      closeWindow();
+  // Registering listeners and uploading the first frame can proceed together.
+  const closeListener = listen('screenshot-close-requested', () => {
+    void closeWindow();
+  });
+  const blurListener = appWindow.value.onFocusChanged(
+    ({ payload: focused }) => {
+      if (focused) return;
+      const keepCaptureOpen = () =>
+        pendingAction.value ||
+        isTextInputVisible.value ||
+        screenshotManager?.getTranslationState().isVisible ||
+        document.activeElement?.matches('input[type="color"], select');
+      clearTimeout(blurTimer);
+      if (!keepCaptureOpen()) {
+        blurTimer = setTimeout(() => {
+          if (!document.hasFocus() && !keepCaptureOpen() && !isClosing)
+            void closeWindow();
+        }, 150);
+      }
     }
   );
 
-  // 监听窗口失焦（用户切换到其他窗口）
-  unlistenBlur.value = await listen('tauri://blur', () => {
-    // 如果文字输入框正在使用，不关闭窗口（可能是调出输入法）
-    if (
-      isTextInputVisible.value &&
-      document.activeElement === textInputRef.value
-    ) {
-      return;
-    }
-
-    // 如果正在进行OCR翻译，不关闭窗口
-    const translationState = screenshotManager?.getTranslationState();
-    if (translationState?.isLoading || translationState?.isVisible) {
-      return;
-    }
-
-    // 延迟一下再关闭，避免误触
-    setTimeout(() => {
-      // 再次检查文字输入状态
-      if (
-        !isTextInputVisible.value ||
-        document.activeElement !== textInputRef.value
-      ) {
-        // 再次检查翻译状态
-        const currentTranslationState =
-          screenshotManager?.getTranslationState();
-        if (
-          currentTranslationState?.isLoading ||
-          currentTranslationState?.isVisible
-        ) {
-          return;
-        }
-        closeWindow();
-      }
-    }, 100);
-  });
-
-  await nextTick();
-  updateToolbarSize();
+  const [closeResult, blurResult] = await Promise.allSettled([
+    closeListener,
+    blurListener,
+    manager.firstFrame
+  ]);
+  if (screenshotManager !== manager || !appWindow.value) {
+    if (closeResult.status === 'fulfilled') closeResult.value();
+    if (blurResult.status === 'fulfilled') blurResult.value();
+    return;
+  }
+  if (closeResult.status === 'fulfilled')
+    unlistenCloseRequested.value = closeResult.value;
+  if (blurResult.status === 'fulfilled') unlistenBlur.value = blurResult.value;
   await appWindow.value.emit('screenshot_ready');
 
   // 非关键设置在窗口可安全退出后加载，避免单个 invoke 延迟 ready。
   try {
     const savedEngine = await invoke<string>('get_translation_engine');
     if (
+      !userChangedEngine &&
       savedEngine &&
       ['google', 'bing', 'offline', 'local-ai'].includes(savedEngine)
     ) {
@@ -794,12 +917,14 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  clearTimeout(blurTimer);
   // 确保所有资源都被清理
   screenshotManager?.destroy();
   screenshotManager = null;
 
   // 移除事件监听器
   document.removeEventListener('keydown', handleKeydown);
+  document.removeEventListener('copy', handleCopy);
   window.removeEventListener('resize', updateToolbarSize);
   window.removeEventListener('screenshot-toolbar-resize', handleToolbarResize);
 
@@ -822,19 +947,25 @@ onUnmounted(() => {
   @apply h-screen w-screen fixed inset-0 select-none z-[9999] overflow-hidden;
 }
 
-.mask-layers {
-  @apply absolute inset-0 pointer-events-none z-[1];
+.framing-mask {
+  @apply absolute z-[3] pointer-events-none border border-dashed border-white/90;
+  box-shadow:
+    0 0 0 100vmax rgb(0 0 0 / 50%),
+    inset 0 0 0 1px rgb(0 0 0 / 60%);
 }
 
-.mask-full {
-  @apply absolute inset-0 pointer-events-none z-[1];
-}
+.source-text-layer {
+  @apply absolute z-[3] overflow-hidden cursor-text select-text;
+  contain: layout paint;
 
-.mask-top,
-.mask-bottom,
-.mask-left,
-.mask-right {
-  @apply absolute pointer-events-none bg-black/[0.52];
+  span {
+    @apply absolute block w-max origin-top-left whitespace-pre select-text text-transparent;
+  }
+
+  ::selection {
+    color: transparent;
+    background: color-mix(in srgb, var(--el-color-primary) 38%, transparent);
+  }
 }
 
 .drawing-canvas {
@@ -856,6 +987,30 @@ onUnmounted(() => {
   @apply absolute z-10;
 }
 
+.capture-feedback {
+  @apply max-w-[calc(100vw-20px)] rounded-lg border border-panel bg-panel px-3 py-2 text-sm shadow-md;
+  color: var(--panel-text);
+  width: max-content;
+  max-width: min(31rem, calc(100vw - 20px));
+  overflow-wrap: anywhere;
+
+  button {
+    @apply rounded-md px-2 py-1 text-xs hover:bg-panel-hover-bg focus-visible:outline;
+  }
+  .reading-text {
+    @apply mt-1.5 max-h-[24vh] overflow-auto whitespace-pre-wrap select-text;
+  }
+}
+.marker-badge-input {
+  @apply absolute box-border rounded-full border border-white/90 p-0 text-center font-semibold tabular-nums text-white outline-none select-text;
+  background: var(--text-accent-color);
+  caret-color: currentColor;
+  &:focus-visible {
+    outline: 1px solid var(--el-color-primary);
+    outline-offset: 1px;
+  }
+}
+
 .text-input-container {
   @apply absolute z-20;
 
@@ -867,7 +1022,13 @@ onUnmounted(() => {
       color-mix(in srgb, var(--text-accent-color) 78%, transparent);
   }
 
+  &.marker-editor .text-input {
+    @apply overflow-y-hidden;
+    min-width: 4ch;
+  }
+
   .text-input {
+    resize: none;
     @apply block min-w-[136px] p-0 m-0 bg-transparent border-0 outline-none;
 
     color: var(--text-accent-color);
@@ -881,65 +1042,6 @@ onUnmounted(() => {
     &:focus {
       box-shadow: none;
     }
-  }
-}
-
-// 颜色信息显示
-.color-info-container {
-  @apply absolute z-30;
-
-  .color-info {
-    @apply bg-panel rounded-lg shadow-lg p-3 border border-panel flex items-center gap-3 min-w-48;
-
-    .color-preview {
-      @apply w-8 h-8 rounded border border-panel flex-shrink-0;
-    }
-
-    .color-details {
-      @apply flex-1 space-y-1;
-
-      .color-value {
-        @apply flex items-center gap-2 text-sm;
-
-        .label {
-          @apply font-medium text-panel-text-secondary w-8;
-        }
-
-        .value {
-          @apply font-mono text-panel cursor-pointer hover:bg-panel-hover-bg px-1 rounded text-xs;
-        }
-      }
-    }
-
-    .color-tip {
-      @apply text-xs text-panel-text-secondary text-center;
-    }
-  }
-}
-
-// 避免在拖拽时选中文本
-* {
-  @apply select-none;
-}
-
-// 加载提示
-.loading-overlay {
-  @apply absolute inset-0 z-50 flex flex-col items-center justify-center bg-black/80;
-
-  .loading-spinner {
-    @apply w-12 h-12 border-4 border-white border-t-transparent rounded-full;
-
-    animation: spin 1s linear infinite;
-  }
-
-  p {
-    @apply text-white text-lg mt-4;
-  }
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
   }
 }
 </style>
