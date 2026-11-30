@@ -1,8 +1,22 @@
 import { readonly, ref, type Ref } from 'vue';
+import type { Router } from 'vue-router';
 import { parseSearchText } from '@/utils/searchParser';
+import { navigateConfigRoute } from '@/utils/config-navigation';
 
 const visible = ref(false);
 const pendingContentSearch = ref<{ path: string; text: string } | null>(null);
+
+export async function openConfigContentSearch(
+  router: Router,
+  target: { path: string; query?: Record<string, string> },
+  searchQuery: string,
+  replace = false
+): Promise<void> {
+  await navigateConfigRoute(router, target, replace);
+  if (router.currentRoute.value.path !== target.path) return;
+  const text = parseSearchText(searchQuery).text?.trim();
+  pendingContentSearch.value = text ? { path: target.path, text } : null;
+}
 
 export interface ConfigQuickSearchController {
   visible: Readonly<Ref<boolean>>;
@@ -10,17 +24,12 @@ export interface ConfigQuickSearchController {
   close: () => void;
   setVisible: (value: boolean) => void;
   pendingContentSearch: Readonly<Ref<{ path: string; text: string } | null>>;
-  requestContentSearch: (path: string, query: string) => void;
   clearContentSearch: () => void;
 }
 
 export const useConfigQuickSearch = (): ConfigQuickSearchController => ({
   visible: readonly(visible),
   pendingContentSearch: readonly(pendingContentSearch),
-  requestContentSearch: (path, query) => {
-    const text = parseSearchText(query).text?.trim();
-    pendingContentSearch.value = text ? { path, text } : null;
-  },
   clearContentSearch: () => {
     pendingContentSearch.value = null;
   },

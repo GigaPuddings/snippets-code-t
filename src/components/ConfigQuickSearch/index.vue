@@ -101,12 +101,9 @@ import {
   useSearchResultDisplay
 } from '@/pages/search/composables/useSearchResultDisplay';
 import { useConfigurationStore } from '@/store';
-import { useConfigQuickSearch } from '@/composables/useConfigQuickSearch';
+import { openConfigContentSearch } from '@/composables/useConfigQuickSearch';
 import modal from '@/utils/modal';
-import {
-  getConfigContentPath,
-  navigateConfigRoute
-} from '@/utils/config-navigation';
+import { getConfigContentPath } from '@/utils/config-navigation';
 
 defineOptions({
   name: 'ConfigQuickSearch'
@@ -127,7 +124,6 @@ type ConfigSearchResult = ContentType & {
 const router = useRouter();
 const { t } = useI18n();
 const store = useConfigurationStore();
-const { requestContentSearch } = useConfigQuickSearch();
 const inputRef = ref<HTMLInputElement | null>(null);
 const bodyRef = ref<HTMLElement | null>(null);
 const activeIndex = ref(0);
@@ -285,15 +281,15 @@ function getTypeLabelText(item: ConfigSearchResult): string {
   return getTypeLabel(item);
 }
 
-async function openConfigContent(item: ConfigSearchResult): Promise<void> {
+async function openConfigContent(
+  item: ConfigSearchResult,
+  query: string
+): Promise<void> {
   const path = getConfigContentPath(
     getRawSearchResultId(item),
     item.category_id
   );
-  const query = searchText.value;
-  await navigateConfigRoute(router, path, true);
-  if (router.currentRoute.value.path === path)
-    requestContentSearch(path, query);
+  await openConfigContentSearch(router, { path }, query, true);
 }
 
 async function openFolderResult(item: ConfigSearchResult): Promise<void> {
@@ -314,8 +310,9 @@ async function openResult(item: ConfigSearchResult): Promise<void> {
       item.type === 'code' ||
       item.type === 'note'
     ) {
+      const query = searchText.value;
       await addSearchHistory(getPrimarySearchHistoryKey(item));
-      await openConfigContent(item);
+      await openConfigContent(item, query);
       close();
     }
   } catch (error) {

@@ -247,10 +247,12 @@ async function confirmRename(): Promise<void> {
 
   const wasExpanded = expanded.value.has(source);
   const ids = contentsFor(source).map((content) => content.id);
+  if (!ids.length) return;
   if (await props.changeTags(ids, source, target)) {
     editingTag.value = null;
     expanded.value.delete(source);
     if (wasExpanded) expanded.value.add(target);
+    modal.success(t('common.renameSuccess'));
   }
 }
 

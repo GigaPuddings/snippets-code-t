@@ -443,7 +443,7 @@ impl FileWatcher {
         {
             // A nearby create/delete pair can be unrelated. Only stable document IDs
             // may authorize rewriting other files in response to watcher events.
-            if let Ok(_guard) = super::commands::SAVE_LOCK.lock() {
+            if let Ok(_guard) = super::commands::WORKSPACE_FILES_LOCK.write() {
                 if stopped.load(Ordering::Acquire)
                     || !Self::is_current_workspace(app_handle, workspace_root)
                 {

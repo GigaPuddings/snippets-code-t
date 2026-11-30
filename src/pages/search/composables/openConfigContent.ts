@@ -1,69 +1,40 @@
 import { activateConfigWindow } from '@/api/windows';
-import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
+import { emitTo } from '@tauri-apps/api/event';
 import { logger } from '@/utils/logger';
-
-export interface ConfigContentNavigationPayload {
-  fragmentId: string | number;
-  categoryId?: string | number;
-  preview?: boolean;
-}
+import {
+  PENDING_CONFIG_CONTENT_KEY,
+  type PendingConfigContent
+} from '@/utils/config-navigation';
 
 interface OpenConfigContentOptions {
   item: ContentType;
   preview?: boolean;
+  searchQuery?: string;
   closeSearchWindow: () => Promise<void>;
 }
-
-const storePendingNavigation = (item: ContentType, preview: boolean): void => {
-  const timestamp = Date.now();
-  if (preview) {
-    localStorage.setItem(
-      'pendingSnippetOpen',
-      JSON.stringify({
-        fragmentId: item.id,
-        content: item.content,
-        categoryId: item.category_id,
-        timestamp
-      })
-    );
-    return;
-  }
-
-  localStorage.setItem(
-    'pendingNavigation',
-    JSON.stringify({
-      fragmentId: item.id,
-      categoryId: item.category_id,
-      timestamp
-    })
-  );
-};
-
-const clearPendingNavigation = (): void => {
-  localStorage.removeItem('pendingNavigation');
-  localStorage.removeItem('pendingSnippetOpen');
-};
 
 export async function openSearchResultInConfig({
   item,
   preview = false,
+  searchQuery,
   closeSearchWindow
 }: OpenConfigContentOptions): Promise<void> {
-  storePendingNavigation(item, preview);
+  const pending = JSON.stringify({
+    fragmentId: item.id,
+    categoryId: item.category_id,
+    preview,
+    searchQuery,
+    timestamp: Date.now()
+  } satisfies PendingConfigContent);
+  localStorage.setItem(PENDING_CONFIG_CONTENT_KEY, pending);
 
   try {
     await closeSearchWindow();
-    const configWindow = await WebviewWindow.getByLabel('config');
-
     await activateConfigWindow();
-    if (!configWindow) return;
-    await configWindow.emit('navigate-to-config-content', {
-      fragmentId: item.id,
-      categoryId: item.category_id,
-      preview
-    } satisfies ConfigContentNavigationPayload);
+    await emitTo('config', 'check-pending-navigation');
   } catch (error) {
-    clearPendingNavigation();
+    if (localStorage.getItem(PENDING_CONFIG_CONTENT_KEY) === pending)
+      localStorage.removeItem(PENDING_CONFIG_CONTENT_KEY);
     logger.error('[搜索窗口] Failed to open config content:', error);
     throw error;
   }

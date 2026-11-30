@@ -4,9 +4,12 @@ import type { Composer } from 'vue-i18n';
 import { readMarkdownFile as defaultReadMarkdownFile } from '@/api/markdown';
 import type { MarkdownFile } from '@/types';
 import type { MessagePosition } from '@/utils/modal';
+import { openConfigContentSearch } from '@/composables/useConfigQuickSearch';
 import {
   getConfigContentPath,
   getConfigSettingsTarget,
+  PENDING_CONFIG_CONTENT_KEY,
+  type PendingConfigContent,
   navigateConfigRoute
 } from '@/utils/config-navigation';
 
@@ -77,47 +80,34 @@ export function useConfigNavigationEvents(deps: ConfigNavigationEventsDeps) {
   const isPendingFresh = (timestamp: unknown) =>
     typeof timestamp === 'number' && Date.now() - timestamp < ttlMs;
 
-  const checkPendingNavigation = () => {
-    const pendingNav = storage.getItem('pendingNavigation');
-    if (!pendingNav) return;
+  const checkPendingNavigationRequests = async (): Promise<void> => {
+    const pending = storage.getItem(PENDING_CONFIG_CONTENT_KEY);
+    const legacyPreview = storage.getItem('pendingSnippetOpen');
+    // Startup, focus and the search-window event may all handle one request.
+    if (pending !== null) storage.removeItem(PENDING_CONFIG_CONTENT_KEY);
+    if (legacyPreview !== null) storage.removeItem('pendingSnippetOpen');
+    const stored = pending ?? legacyPreview;
+    if (!stored) return;
 
     try {
-      const { fragmentId, categoryId, timestamp } = JSON.parse(pendingNav);
-
-      if (isPendingFresh(timestamp)) {
-        storage.removeItem('pendingNavigation');
-        routeToFragment(categoryId, fragmentId);
-      } else {
-        storage.removeItem('pendingNavigation');
-      }
-    } catch (err) {
-      console.error('Failed to parse pending navigation:', err);
-      storage.removeItem('pendingNavigation');
+      const { fragmentId, categoryId, preview, searchQuery, timestamp } =
+        JSON.parse(stored) as PendingConfigContent;
+      if (!isPendingFresh(timestamp)) return;
+      await openConfigContentSearch(
+        deps.router,
+        {
+          path: getConfigContentPath(fragmentId, categoryId),
+          query: preview || pending === null ? { preview: '1' } : undefined
+        },
+        typeof searchQuery === 'string' ? searchQuery : ''
+      );
+    } catch (error) {
+      deps.modalMsg(
+        `${deps.t('common.failed')}: ${String(error)}`,
+        'error',
+        'bottom-right'
+      );
     }
-  };
-
-  const checkPendingSnippetOpen = () => {
-    const pendingSnippet = storage.getItem('pendingSnippetOpen');
-    if (!pendingSnippet) return;
-
-    try {
-      const { fragmentId, categoryId, timestamp } = JSON.parse(pendingSnippet);
-
-      if (isPendingFresh(timestamp)) {
-        storage.removeItem('pendingSnippetOpen');
-        routeToFragment(categoryId, fragmentId, { preview: '1' });
-      } else {
-        storage.removeItem('pendingSnippetOpen');
-      }
-    } catch (err) {
-      console.error('Failed to parse pending snippet open:', err);
-      storage.removeItem('pendingSnippetOpen');
-    }
-  };
-
-  const checkPendingNavigationRequests = () => {
-    checkPendingNavigation();
-    checkPendingSnippetOpen();
   };
 
   const setup = async () => {
@@ -131,14 +121,18 @@ export function useConfigNavigationEvents(deps: ConfigNavigationEventsDeps) {
         failures: [string, string][];
       }>('markdown-links-updated', ({ payload }) => {
         const { links, files, ambiguous, failures } = payload;
-        window.dispatchEvent(
-          new CustomEvent('refresh-data', {
-            detail: { source: 'markdown-links-updated', ids: files }
-          })
-        );
-        const messages = [
-          deps.t('backlinks.updatedDocuments', { links, files: files.length })
-        ];
+        if (files.length) {
+          window.dispatchEvent(
+            new CustomEvent('refresh-data', {
+              detail: { source: 'markdown-links-updated', ids: files }
+            })
+          );
+        }
+        const messages: string[] = [];
+        if (links > 0)
+          messages.push(
+            deps.t('backlinks.updatedDocuments', { links, files: files.length })
+          );
         if (ambiguous)
           messages.push(
             deps.t('backlinks.skippedAmbiguous', { count: ambiguous })
@@ -154,6 +148,7 @@ export function useConfigNavigationEvents(deps: ConfigNavigationEventsDeps) {
           );
           console.warn('[Markdown] Link update failures', failures);
         }
+        if (!messages.length) return;
         deps.modalMsg(
           messages.join(' '),
           failures.length || ambiguous ? 'warning' : 'success',
@@ -210,17 +205,16 @@ export function useConfigNavigationEvents(deps: ConfigNavigationEventsDeps) {
     );
 
     unlisteners.push(
-      await currentWindow.onFocusChanged(({ payload: focused }) => {
-        if (focused) {
-          checkPendingNavigation();
-        }
+      await currentWindow.onFocusChanged(async ({ payload: focused }) => {
+        if (focused) await checkPendingNavigationRequests();
       })
     );
 
     unlisteners.push(
-      await currentWindow.listen('check-pending-navigation', () => {
-        checkPendingNavigationRequests();
-      })
+      await currentWindow.listen(
+        'check-pending-navigation',
+        checkPendingNavigationRequests
+      )
     );
   };
 
@@ -233,8 +227,6 @@ export function useConfigNavigationEvents(deps: ConfigNavigationEventsDeps) {
   return {
     setup,
     cleanup,
-    checkPendingNavigation,
-    checkPendingSnippetOpen,
     checkPendingNavigationRequests
   };
 }

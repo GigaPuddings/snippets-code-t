@@ -8,6 +8,7 @@ import { openProductSearchResult } from './productNavigation';
 
 interface UseSearchResultActionsOptions {
   onClearSearch: () => void;
+  getSearchQuery: () => string | undefined;
   clipboard?: Pick<Clipboard, 'writeText'>;
   copySuccessMessage?: string;
   copyFailedMessage?: string;
@@ -63,9 +64,10 @@ export function useSearchResultActions(options: UseSearchResultActionsOptions) {
     );
   }
 
-  async function openNoteItem(item: ContentType) {
+  async function openNoteItem(item: ContentType, searchQuery?: string) {
     await openSearchResultInConfig({
       item,
+      searchQuery,
       closeSearchWindow
     }).catch(() => undefined);
   }
@@ -99,13 +101,13 @@ export function useSearchResultActions(options: UseSearchResultActionsOptions) {
     }
   }
 
-  function getItemPrimaryAction(item: ContentType) {
+  function getItemPrimaryAction(item: ContentType, searchQuery?: string) {
     if (item.summarize === 'app') return () => openAppItem(item);
     if (item.summarize === 'bookmark' || item.summarize === 'search')
       return () => openExternalItem(item);
     if (item.summarize === 'file') return () => openFileItem(item);
     if (item.summarize === 'tool') return () => copyToolResult(item);
-    if (item.type === 'note') return () => openNoteItem(item);
+    if (item.type === 'note') return () => openNoteItem(item, searchQuery);
     return () => copyAndInsertSnippet(item);
   }
 
@@ -122,13 +124,13 @@ export function useSearchResultActions(options: UseSearchResultActionsOptions) {
     if (running) return;
     running = true;
     try {
-      await runItemAction(item);
+      await runItemAction(item, options.getSearchQuery());
     } finally {
       running = false;
     }
   }
 
-  async function runItemAction(item: ContentType) {
+  async function runItemAction(item: ContentType, searchQuery?: string) {
     if (item.searchAction) {
       try {
         await openProductSearchResult(item);
@@ -153,7 +155,7 @@ export function useSearchResultActions(options: UseSearchResultActionsOptions) {
     }
 
     options.onClearSearch();
-    await getItemPrimaryAction(item)();
+    await getItemPrimaryAction(item, searchQuery)();
   }
 
   return {

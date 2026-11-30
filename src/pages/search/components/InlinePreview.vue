@@ -359,6 +359,7 @@ import {
 
 const props = defineProps<{
   item: ContentType | null;
+  searchQuery?: string;
 }>();
 defineEmits<{ primaryAction: [item: ContentType] }>();
 
@@ -994,12 +995,14 @@ async function searchBookmark() {
 async function openInConfig() {
   if (!canOpenInConfig.value || !props.item) return;
   const item = props.item;
+  const searchQuery = props.searchQuery;
 
   try {
     await recordUsageHistory();
     await openSearchResultInConfig({
       item,
       preview: item.type !== 'note',
+      searchQuery,
       closeSearchWindow: () => closeWindowByLabel('main')
     });
   } catch (err) {

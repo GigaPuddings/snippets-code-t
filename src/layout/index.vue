@@ -10,11 +10,6 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { logger } from '@/utils/logger';
 import { useRouter } from 'vue-router';
-import {
-  getConfigContentPath,
-  navigateConfigRoute
-} from '@/utils/config-navigation';
-import type { ConfigContentNavigationPayload } from '@/pages/search/composables/openConfigContent';
 import { useProductSearchNavigation } from '@/pages/config/composables/useProductSearchNavigation';
 import {
   markPendingLocalAiPromptForNewChat,
@@ -25,7 +20,6 @@ const store = useConfigurationStore();
 const router = useRouter();
 const productSearchNavigation = useProductSearchNavigation(router);
 const isConfigWindow = getCurrentWindow().label === 'config';
-let unlistenConfigContentNavigation: UnlistenFn | null = null;
 let unlistenLocalAiNavigation: UnlistenFn | null = null;
 
 interface LocalAiNavigationPayload {
@@ -71,30 +65,6 @@ interface ThemeChangedPayload {
 onMounted(async () => {
   if (isConfigWindow) {
     await productSearchNavigation.setup();
-    // Layout also renders inside the quick-search WebView. Cross-window
-    // navigation must only be consumed by config, otherwise the search window
-    // itself is routed into the target page and can steal one-time payloads.
-    unlistenConfigContentNavigation =
-      await listen<ConfigContentNavigationPayload>(
-        'navigate-to-config-content',
-        async ({ payload }) => {
-          const fragmentId = payload?.fragmentId;
-          if (
-            fragmentId === undefined ||
-            fragmentId === null ||
-            fragmentId === ''
-          )
-            return;
-
-          localStorage.removeItem('pendingNavigation');
-          localStorage.removeItem('pendingSnippetOpen');
-          await navigateConfigRoute(router, {
-            path: getConfigContentPath(fragmentId, payload.categoryId),
-            query: payload.preview ? { preview: '1' } : undefined
-          });
-        }
-      );
-
     unlistenLocalAiNavigation = await listen<LocalAiNavigationPayload>(
       'navigate-to-local-ai-chat',
       ({ payload }) => {
@@ -143,8 +113,6 @@ onMounted(async () => {
 
 onUnmounted(() => {
   productSearchNavigation.cleanup();
-  unlistenConfigContentNavigation?.();
-  unlistenConfigContentNavigation = null;
   unlistenLocalAiNavigation?.();
   unlistenLocalAiNavigation = null;
 });

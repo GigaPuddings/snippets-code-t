@@ -879,6 +879,7 @@ const handleTagsChange = (newTags: string[]) => {
 interface ContentSaveOptions {
   updateRoute?: boolean;
   preserveFilename?: boolean;
+  notifySaved?: boolean;
 }
 
 // 保存内容的核心逻辑（提取公共部分）
@@ -927,6 +928,7 @@ const performSaveNow = async (
   // 如果标题、正文、标签和元数据都没有变化，则跳过保存（不更新 modified 时间）
   if (!titleChanged && !contentChanged && !state.contentChanged) {
     logger.info('[performSave] 内容无变化，跳过保存');
+    if (options.notifySaved) modal.success(t('category.saveSuccess'));
     return;
   }
 
@@ -1071,6 +1073,12 @@ const performSaveNow = async (
     );
   }
 
+  if (titleChanged && !options.preserveFilename) {
+    modal.success(t('common.renameSuccess'));
+  } else if (options.notifySaved) {
+    modal.success(t('category.saveSuccess'));
+  }
+
   // 通知自动同步管理器（如果启用）
   try {
     await notifyFileEditIfGitSyncEnabled();
@@ -1164,14 +1172,14 @@ const saveDraftCopy = async () => {
 };
 
 // 保存内容的核心逻辑
-const saveContent = async (data: Partial<ContentType> = {}) => {
+const saveContent = async (options: ContentSaveOptions = {}) => {
   if (!state.currentContent || state.isLoading) return;
   let saved = false;
   try {
     state.isLoading = true;
     syncDraftTitleToState();
 
-    saved = Boolean(await performSave(data));
+    saved = Boolean(await performSave({}, options));
   } catch (error) {
     console.error('[Content] 保存失败:', error);
     recordSaveFailure(error);
@@ -1238,8 +1246,7 @@ const handleContentMenuCommand = async (command: string) => {
     if (state.isLoading) return;
     debouncedSave.cancel();
     try {
-      await saveContent();
-      modal.success(t('category.saveSuccess'));
+      await saveContent({ notifySaved: true });
     } catch {
       // saveContent 已显示保存错误。
     }

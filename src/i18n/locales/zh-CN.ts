@@ -15,6 +15,7 @@ export default {
     retry: '重试',
     preparing: '准备中...',
     save: '保存',
+    renameSuccess: '重命名成功',
     delete: '删除',
     edit: '编辑',
     copy: '复制',

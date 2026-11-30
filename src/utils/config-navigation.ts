@@ -9,6 +9,16 @@ import {
 
 type ConfigRouter = Pick<Router, 'push' | 'replace'>;
 
+export const PENDING_CONFIG_CONTENT_KEY = 'pendingNavigation';
+
+export interface PendingConfigContent {
+  fragmentId: string | number;
+  categoryId?: string | number;
+  preview?: boolean;
+  searchQuery?: string;
+  timestamp: number;
+}
+
 // Match the navigation instance so a later visit to the same file stays unfocused.
 export const newContentEditorRoute =
   shallowRef<RouteLocationNormalizedLoaded>();

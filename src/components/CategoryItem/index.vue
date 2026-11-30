@@ -414,6 +414,13 @@ const handleCancelEdit = () => {
 };
 
 const handleEditCategory = async () => {
+  if (!isEdit.value) return;
+  const isNewCategory = Number(props.category.id) < 0;
+  if (!isNewCategory && editingName.value.trim() === originalName.value) {
+    store.editCategoryId = '';
+    return;
+  }
+
   // 格式化新名称
   const newName = formatCategoryName(editingName.value);
   const validation = validateCategoryName(newName);
@@ -427,10 +434,6 @@ const handleEditCategory = async () => {
 
   // 清空编辑状态
   store.editCategoryId = '';
-
-  // 检查是否是新建分类（ID 为负数）
-  const categoryIdNum = Number(props.category.id);
-  const isNewCategory = categoryIdNum < 0;
 
   if (isNewCategory) {
     // 新建分类：调用后端创建文件夹
@@ -479,6 +482,7 @@ const handleEditCategory = async () => {
 
     // 更新本地名称
     props.category.name = newName;
+    modal.success(t('common.renameSuccess'));
 
     // 重新获取分类列表以更新缓存
     store.categories = await getCategories(store.categorySort);

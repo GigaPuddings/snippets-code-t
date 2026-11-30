@@ -146,6 +146,7 @@ const {
 } = useSearchResultDisplay(() => props.searchQuery, t);
 const { showHideWindow, runPrimaryAction } = useSearchResultActions({
   onClearSearch: props.onClearSearch,
+  getSearchQuery: () => props.searchQuery,
   copySuccessMessage: t('searchResult.copySuccess'),
   copyFailedMessage: t('searchResult.copyFailed')
 });

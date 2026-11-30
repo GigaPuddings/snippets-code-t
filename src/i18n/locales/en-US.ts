@@ -15,6 +15,7 @@ export default {
     retry: 'Retry',
     preparing: 'Preparing...',
     save: 'Save',
+    renameSuccess: 'Renamed successfully',
     delete: 'Delete',
     edit: 'Edit',
     copy: 'Copy',

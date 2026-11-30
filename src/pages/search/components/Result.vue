@@ -117,6 +117,7 @@
           <InlinePreview
             ref="inlinePreviewRef"
             :item="selectedItem"
+            :search-query="searchQuery"
             @primary-action="handlePrimaryAction"
           />
         </section>

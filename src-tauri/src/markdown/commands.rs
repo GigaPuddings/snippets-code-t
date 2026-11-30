@@ -542,7 +542,8 @@ pub fn read_markdown_file(
     })
 }
 
-pub(super) static SAVE_LOCK: Mutex<()> = Mutex::new(());
+// Take this before the cache lock so a listing cannot see a half-finished rename.
+pub(super) static WORKSPACE_FILES_LOCK: RwLock<()> = RwLock::new(());
 
 pub(super) fn sync_document_links(
     app: &AppHandle,
@@ -550,6 +551,9 @@ pub(super) fn sync_document_links(
     moves: &[Relocation<'_>],
 ) -> Option<(String, String)> {
     let mut report = super::link_updates::update_links(fs_manager, moves);
+    if report.links == 0 && report.ambiguous == 0 && report.failures.is_empty() {
+        return report.saved_destination.take();
+    }
     let root = fs_manager.workspace_root();
     let caches = app.state::<Arc<RwLock<CacheManager>>>();
     if !report.files.is_empty() {
@@ -580,7 +584,7 @@ pub(super) fn sync_document_links(
             }
         };
     }
-    if let Err(error) = app.emit("markdown-links-updated", &report) {
+    if let Err(error) = app.emit_to("config", "markdown-links-updated", &report) {
         warn!("发送链接更新通知失败: {error}");
     }
     report.saved_destination.take()
@@ -682,7 +686,7 @@ pub async fn update_markdown_file(
     watcher: State<'_, Arc<Mutex<Option<FileWatcher>>>>,
     cache_manager: State<'_, Arc<RwLock<CacheManager>>>,
 ) -> Result<serde_json::Value, String> {
-    let _save_guard = SAVE_LOCK.lock().map_err(|e| e.to_string())?;
+    let _save_guard = WORKSPACE_FILES_LOCK.write().map_err(|e| e.to_string())?;
     let fs_manager = get_fs_manager(&app_handle)?;
     let workspace_root = fs_manager.workspace_root().to_path_buf();
     check_expected_workspace(&workspace_root, expected_workspace_root.as_deref())?;
@@ -1273,7 +1277,7 @@ pub async fn rename_category_folder(
     new_name: String,
     cache_manager: State<'_, Arc<RwLock<CacheManager>>>,
 ) -> Result<(), String> {
-    let _save_guard = SAVE_LOCK.lock().map_err(|e| e.to_string())?;
+    let _save_guard = WORKSPACE_FILES_LOCK.write().map_err(|e| e.to_string())?;
     let workspace_root = get_workspace_root(&app_handle)?.ok_or("工作区未配置")?;
 
     let old_name = validate_category_folder_name(&old_name)?;
@@ -1377,6 +1381,7 @@ pub async fn get_files_by_category(
 ) -> Result<Vec<MarkdownFile>, String> {
     let cache_manager = Arc::clone(cache_manager.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        let _read_guard = WORKSPACE_FILES_LOCK.read().map_err(|e| e.to_string())?;
         let fs_manager = get_fs_manager(&app_handle)?;
         let cache = cache_manager
             .read()
@@ -1686,7 +1691,7 @@ pub async fn move_markdown_file(
     index_manager: State<'_, Arc<RwLock<Option<IndexManager>>>>,
     cache_manager: State<'_, Arc<RwLock<CacheManager>>>,
 ) -> Result<String, String> {
-    let _save_guard = SAVE_LOCK.lock().map_err(|e| e.to_string())?;
+    let _save_guard = WORKSPACE_FILES_LOCK.write().map_err(|e| e.to_string())?;
     let fs_manager = get_fs_manager(&app_handle)?;
     let workspace_root =
         get_workspace_root(&app_handle)?.ok_or_else(|| "工作区根目录未设置".to_string())?;
