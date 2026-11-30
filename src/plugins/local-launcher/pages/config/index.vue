@@ -449,7 +449,7 @@ import {
   type LauncherIndexState
 } from '@/utils/launcher-index';
 
-const { t } = useI18n();
+const { t, te } = useI18n();
 import Edit from '~icons/lucide/square-pen';
 import Delete from '~icons/lucide/trash-2';
 import Plus from '~icons/lucide/plus';
@@ -777,23 +777,30 @@ const handleItemClick = async (item: AppInfo | BookmarkInfo): Promise<void> => {
 const handleSubmit = async (data: EditSubmitData) => {
   try {
     if (data.id) {
-      // 编辑
-      if (activeTab.value === 'app') {
-        await invoke('update_app', {
-          id: data.id,
-          title: data.title,
-          content: data.content,
-          icon: data.icon || null
-        });
-        modal.success(t('local.updateSuccess', { type: t('local.apps') }));
-      } else {
-        await invoke('update_bookmark', {
-          id: data.id,
-          title: data.title,
-          content: data.content,
-          icon: data.icon || null
-        });
-        modal.success(t('local.updateSuccess', { type: t('local.bookmarks') }));
+      const original = currentEditData.value;
+      const kind = original?.summarize ?? activeTab.value;
+      const icon = data.icon || null;
+      await invoke(kind === 'app' ? 'update_app' : 'update_bookmark', {
+        id: data.id,
+        title: data.title,
+        content: data.content,
+        icon
+      });
+
+      const renamed = original && data.title !== original.title;
+      if (renamed && te('common.renameSuccess')) {
+        modal.success(t('common.renameSuccess'));
+      } else if (
+        !original ||
+        renamed ||
+        data.content !== original.content ||
+        icon !== (original.icon || null)
+      ) {
+        modal.success(
+          t('local.updateSuccess', {
+            type: t(kind === 'app' ? 'local.apps' : 'local.bookmarks')
+          })
+        );
       }
     } else {
       // 新增
