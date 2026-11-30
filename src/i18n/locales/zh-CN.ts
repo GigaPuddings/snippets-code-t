@@ -66,12 +66,9 @@ export default {
 
   workspaceStart: {
     title: '从这里开始，整理你的知识',
-    description: '记录想法，保存可复用的代码。新建一份内容，或继续最近的工作。',
-    noteDescription: '记录思路与知识',
-    codeDescription: '保存可复用的代码',
-    searchDescription: '搜索内容 · Ctrl K',
-    recent: '最近更新',
-    noRecent: '还没有内容。新建一份笔记或片段，让你的知识积累从这里开始。',
+    description: '用第一篇笔记记下想法，或新建一个片段保存常用代码。',
+    subtitle: '管理笔记与片段，持续沉淀与整理你的知识。',
+    recent: '最近编辑',
     loadFailed: '暂时无法读取最近内容，请重试。'
   },
 
@@ -2053,9 +2050,9 @@ export default {
     showSidebar: '显示侧边栏',
     hideSidebar: '隐藏侧边栏',
     more: '更多',
-    about: '关于',
+    helpMenu: '帮助',
     aboutApp: '关于 Snippets Code',
-    view: '视图',
+    windowMenu: '窗口',
     whatsNew: '新功能',
     currentRelease: '当前版本 {version} 的发布说明',
     checkUpdateMenu: '检查更新…',

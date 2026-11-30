@@ -250,7 +250,11 @@
 <script setup lang="ts">
 import { useContentHeading } from './useContentHeading';
 import { useEditorLoading } from './useEditorLoading';
-import { contentEditorKey } from '@/components/ContentItem/contentEditor';
+import {
+  contentEditorKey,
+  type ContentEditor
+} from '@/components/ContentItem/contentEditor';
+import { getEditorEditCommands } from '@/utils/text-edit-commands';
 import { useContentSearchNavigation } from './useContentSearchNavigation';
 import ContentHeaderActions from './components/ContentHeaderActions.vue';
 import EditorLoadingOverlay from './components/EditorLoadingOverlay.vue';
@@ -1624,6 +1628,21 @@ async function changeTag(source: string, target: string | null): Promise<void> {
   }
 }
 
+function editCommands() {
+  const view = getEditorView();
+  if (!view || showEditorLoading.value) return {};
+  const id = state.currentContent?.id;
+  const root = workspaceRoot.value;
+  return getEditorEditCommands(
+    view,
+    () =>
+      getEditorView() === view &&
+      state.currentContent?.id === id &&
+      workspaceRoot.value === root &&
+      !showEditorLoading.value
+  );
+}
+
 const activeEditor = inject(contentEditorKey, null);
 watchEffect((onCleanup) => {
   if (
@@ -1633,7 +1652,7 @@ watchEffect((onCleanup) => {
     !state.currentContent
   )
     return;
-  activeEditor.value = {
+  const editor: ContentEditor = {
     id: state.currentContent.id,
     title: draftTitle.value,
     workspaceRoot: workspaceRoot.value,
@@ -1641,10 +1660,12 @@ watchEffect((onCleanup) => {
     manageTags: () => {
       showTagManager.value = true;
     },
-    changeTag
+    changeTag,
+    editCommands
   };
+  activeEditor.value = editor;
   onCleanup(() => {
-    activeEditor.value = null;
+    if (activeEditor.value === editor) activeEditor.value = null;
   });
 });
 

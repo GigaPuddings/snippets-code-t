@@ -287,8 +287,7 @@
 
 // Include the library's popper class so lazy-loaded Element Plus styles cannot
 // remove the menu gutter or replace theme colors with their default focus fill.
-.about-menu-popper.el-dropdown__popper.el-popper,
-.view-menu-popper.el-dropdown__popper.el-popper {
+.titlebar-menu-popper.el-dropdown__popper.el-popper {
   --el-bg-color-overlay: var(--workspace-nav-bg);
   --el-border-color-light: var(--settings-border);
   --el-border-color-lighter: var(--settings-border);
@@ -301,6 +300,10 @@
   background: var(--workspace-nav-bg);
   border-color: var(--settings-border);
   box-shadow: var(--toast-shadow);
+
+  &.titlebar-edit-menu {
+    @apply w-[13.75rem];
+  }
 
   &.el-zoom-in-top-enter-active,
   &.el-zoom-in-top-leave-active {

@@ -41,6 +41,10 @@
 </template>
 <script setup lang="ts">
 import { useLayoutStore } from '@/store';
+import {
+  contentEditorKey,
+  type ContentEditor
+} from '@/components/ContentItem/contentEditor';
 import type { RouteLocationNormalizedLoaded } from 'vue-router';
 
 defineOptions({
@@ -49,6 +53,7 @@ defineOptions({
 
 const route = useRoute();
 const layoutStore = useLayoutStore();
+provide(contentEditorKey, shallowRef<ContentEditor | null>(null));
 const isConfigRoute = computed(() => route.path.startsWith('/config'));
 const titlebarOffset = computed(() => {
   if (

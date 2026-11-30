@@ -122,7 +122,7 @@ import Folder from '~icons/lucide/folder';
 import Notebook from '~icons/lucide/notebook';
 import FolderOpen from '~icons/lucide/folder-open';
 import { useI18n } from 'vue-i18n';
-import { formatDate } from '@/utils/time-format';
+import { createRecentEditTimeFormatter } from '@/utils/time-format';
 import type { WorkbenchRecentItem } from '@/workbench/viewModel';
 
 defineProps<{
@@ -138,32 +138,7 @@ const emit = defineEmits<{
   viewAll: [];
 }>();
 const { t, locale } = useI18n();
-const timeFormatter = computed(
-  () =>
-    new Intl.DateTimeFormat(locale.value, {
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23'
-    })
+const formatModified = computed(() =>
+  createRecentEditTimeFormatter(locale.value)
 );
-const relativeFormatter = computed(
-  () => new Intl.RelativeTimeFormat(locale.value, { numeric: 'auto' })
-);
-const formatModified = (value: string): string => {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '—';
-  const today = new Date();
-  const yesterday = new Date(today);
-  yesterday.setDate(today.getDate() - 1);
-  const day = formatDate(date);
-  if (day === formatDate(today) || day === formatDate(yesterday)) {
-    const relativeDay = day === formatDate(today) ? 0 : -1;
-    return `${relativeFormatter.value.format(relativeDay, 'day')} ${timeFormatter.value.format(date)}`;
-  }
-  return new Intl.DateTimeFormat(locale.value, {
-    year: date.getFullYear() === today.getFullYear() ? undefined : 'numeric',
-    month: 'short',
-    day: 'numeric'
-  }).format(date);
-};
 </script>

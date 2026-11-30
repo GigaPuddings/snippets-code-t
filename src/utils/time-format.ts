@@ -87,3 +87,37 @@ export function compareTimestamps(a: string, b: string): number {
   const dateB = new Date(b);
   return dateA.getTime() - dateB.getTime();
 }
+
+export function createRecentEditTimeFormatter(locale: string) {
+  const clock = new Intl.DateTimeFormat(locale, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  });
+  const relative = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  const day = new Intl.DateTimeFormat(locale, {
+    month: 'short',
+    day: 'numeric'
+  });
+  const fullDate = new Intl.DateTimeFormat(locale, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric'
+  });
+
+  return (timestamp: string) => {
+    const date = new Date(timestamp);
+    if (Number.isNaN(date.getTime())) return '—';
+    const today = new Date();
+    const yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    const dateKey = formatDate(date);
+    if (dateKey === formatDate(today))
+      return `${relative.format(0, 'day')} ${clock.format(date)}`;
+    if (dateKey === formatDate(yesterday))
+      return `${relative.format(-1, 'day')} ${clock.format(date)}`;
+    return (date.getFullYear() === today.getFullYear() ? day : fullDate).format(
+      date
+    );
+  };
+}

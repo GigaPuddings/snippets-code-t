@@ -185,10 +185,6 @@ import {
 } from '@/store/layout';
 import Splitter from '@/components/Splitter/index.vue';
 import ContentItem from '@/components/ContentItem/index.vue';
-import {
-  contentEditorKey,
-  type ContentEditor
-} from '@/components/ContentItem/contentEditor';
 import { useCategoryManagement } from './composables/useCategoryManagement';
 import CategoryHeader from './components/CategoryHeader.vue';
 import CategoryListView from './components/CategoryListView.vue';
@@ -221,7 +217,6 @@ const router = useRouter();
 const isSettingsRoute = computed(() => route.name === 'Settings');
 type SidebarMode = 'folders' | 'all' | 'uncategorized' | 'tags' | 'trash';
 const sidebarMode = ref<SidebarMode>('folders');
-provide(contentEditorKey, shallowRef<ContentEditor | null>(null));
 provide('categorySidebarMode', sidebarMode);
 const expandedTags = ref(new Set<string>());
 provide('categoryExpandedTags', expandedTags);

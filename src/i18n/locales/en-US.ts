@@ -70,13 +70,10 @@ export default {
   workspaceStart: {
     title: 'A place for your ideas and code',
     description:
-      'Capture what you learn and save code worth reusing. Start something new or pick up recent work.',
-    noteDescription: 'Capture ideas and knowledge',
-    codeDescription: 'Save reusable code',
-    searchDescription: 'Find content · Ctrl K',
-    recent: 'Recently updated',
-    noRecent:
-      'No content yet. Create a note or snippet to start building your knowledge collection.',
+      'Write your first note or create a snippet to save code you use often.',
+    subtitle:
+      'Manage your notes and snippets as you build and organize your knowledge.',
+    recent: 'Recently edited',
     loadFailed: 'Recent content could not be loaded. Please try again.'
   },
 
@@ -2170,9 +2167,9 @@ export default {
     showSidebar: 'Show sidebar',
     hideSidebar: 'Hide sidebar',
     more: 'More',
-    about: 'About',
+    helpMenu: 'Help',
     aboutApp: 'About Snippets Code',
-    view: 'View',
+    windowMenu: 'Window',
     whatsNew: "What's New",
     currentRelease: 'Release notes for the current version {version}',
     checkUpdateMenu: 'Check for Updates…',

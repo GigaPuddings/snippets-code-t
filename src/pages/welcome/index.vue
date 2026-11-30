@@ -1,45 +1,84 @@
 <template>
-  <main class="h-full min-h-0 overflow-y-auto bg-[var(--settings-surface)]">
-    <div class="mx-auto max-w-3xl px-8 py-8 [@media(max-width:800px)]:px-5">
-      <header class="mb-6">
-        <p class="mb-2 text-ui-caption text-content">
-          {{ t('nav.workspace') }}
-        </p>
-        <h1
-          class="text-[26px] font-semibold leading-8 text-[var(--workspace-nav-heading)]"
-        >
-          {{ t('workspaceStart.title') }}
+  <main
+    class="h-full min-h-0 overflow-y-auto bg-[var(--settings-surface)] [container:welcome/inline-size] [scrollbar-gutter:stable]"
+  >
+    <div
+      class="mx-auto grid w-full max-w-6xl content-start gap-y-7 px-4 pb-5 pt-[clamp(1.25rem,25dvh-6rem,3rem)] [@container_welcome_(min-width:36rem)]:px-9"
+    >
+      <header>
+        <h1 class="text-3xl font-medium leading-8 text-ui-heading">
+          {{ t(emptyWorkspace ? 'workspaceStart.title' : 'nav.workspace') }}
         </h1>
-        <p class="mt-2 max-w-xl text-ui leading-6 text-content">
-          {{ t('workspaceStart.description') }}
-        </p>
-      </header>
-      <div class="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-3">
-        <button
-          v-for="action in actions"
-          :key="action.id"
-          type="button"
-          class="ui-card ui-card--soft flex flex-col items-start gap-2 rounded-ui-lg p-4 text-ui text-ui-main"
-          @click="action.run()"
-        >
-          <component :is="action.icon" width="22" height="22" />
-          <strong class="font-medium">{{ action.label }}</strong>
-          <span class="text-ui-caption text-content">
-            {{ action.description }}
-          </span>
-        </button>
-      </div>
-      <section class="mt-7" :aria-label="t('workspaceStart.recent')">
-        <header class="mb-2 flex items-center gap-3">
-          <h2 class="text-ui font-medium text-[var(--workspace-nav-heading)]">
-            {{ t('workspaceStart.recent') }}
-          </h2>
-        </header>
-        <p v-if="loading" class="py-6 text-ui text-content" role="status">
-          {{ t('common.loading') }}
+        <p class="mt-2 max-w-xl text-ui leading-5 text-content">
+          {{
+            t(
+              emptyWorkspace
+                ? 'workspaceStart.description'
+                : 'workspaceStart.subtitle'
+            )
+          }}
         </p>
         <div
-          v-else-if="loadError"
+          class="mt-6 flex flex-wrap gap-2 [@container_welcome_(min-width:36rem)]:gap-4"
+        >
+          <button
+            v-for="action in actions"
+            :key="action.id"
+            type="button"
+            class="ui-action h-auto min-h-10 max-w-full gap-2 rounded-ui-lg border border-solid border-ui bg-ui-card-soft px-4 py-2 font-normal [@container_welcome_(min-width:36rem)]:px-5"
+            :aria-keyshortcuts="
+              action.id === 'search' ? 'Control+K Meta+K' : undefined
+            "
+            @click="action.run()"
+          >
+            <component
+              :is="action.icon"
+              width="20"
+              height="20"
+              class="shrink-0"
+              aria-hidden="true"
+            />
+            <span>{{ action.label }}</span>
+            <kbd
+              v-if="action.id === 'search'"
+              aria-hidden="true"
+              class="whitespace-nowrap rounded-md bg-[var(--settings-surface)] px-1.5 font-ui text-ui-caption text-content"
+            >
+              Ctrl K
+            </kbd>
+          </button>
+        </div>
+      </header>
+      <section
+        v-if="!emptyWorkspace"
+        class="border-t border-ui pt-3"
+        aria-labelledby="welcome-recent"
+      >
+        <header class="mb-2 flex min-h-8 items-center justify-between gap-2">
+          <h2
+            id="welcome-recent"
+            class="flex items-center gap-2 text-ui font-medium text-ui-main"
+          >
+            <Clock
+              width="18"
+              height="18"
+              class="text-content"
+              aria-hidden="true"
+            />
+            {{ t('workspaceStart.recent') }}
+          </h2>
+          <button
+            v-if="recentItems?.length && !loadError"
+            type="button"
+            class="ui-action ui-action--muted"
+            @click="showAllContent"
+          >
+            {{ t('workbenchHome.viewAll') }}
+            <ArrowRight width="15" height="15" aria-hidden="true" />
+          </button>
+        </header>
+        <div
+          v-if="loadError"
           class="rounded-xl bg-[var(--workspace-nav-bg)] p-4 text-ui text-content"
           role="alert"
         >
@@ -48,48 +87,80 @@
             {{ t('workbenchHome.refresh') }}
           </CustomButton>
         </div>
-        <ul v-else-if="recentItems.length" class="space-y-1">
-          <li v-for="item in recentItems" :key="item.id">
+        <p
+          v-else-if="recentItems === null"
+          class="py-6 text-ui text-content"
+          role="status"
+        >
+          {{ t('common.loading') }}
+        </p>
+        <ul v-else>
+          <li
+            v-for="item in recentItems"
+            :key="item.id"
+            class="border-b border-ui"
+          >
             <button
               type="button"
-              class="ui-list-action flex min-h-12 w-full items-center gap-3 px-3 py-2 text-ui"
+              class="ui-list-action grid min-h-[3.5rem] w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-1.5 py-2 text-ui focus-visible:bg-ui-hover [@container_welcome_(min-width:32rem)]:grid-cols-[auto_minmax(0,1fr)_auto_auto] [@container_welcome_(min-width:32rem)]:gap-x-5"
               @click="router.push(item.path)"
             >
-              <component
-                :is="item.type === 'note' ? Notebook : FileCodeOne"
-                width="18"
-                height="18"
-                class="shrink-0"
-              />
-              <span class="min-w-0 flex-1">
+              <span
+                class="row-span-2 inline-flex h-9 w-10 items-center justify-center rounded-ui-lg bg-ui-card-soft text-ui-main [@container_welcome_(min-width:32rem)]:row-span-1 [@container_welcome_(min-width:32rem)]:w-12"
+              >
+                <component
+                  :is="item.type === 'note' ? Notebook : FileCodeOne"
+                  width="18"
+                  height="18"
+                  aria-hidden="true"
+                />
+              </span>
+              <span class="col-start-2 row-start-1 min-w-0">
                 <span class="block truncate" :title="item.title">
                   {{ item.title }}
                 </span>
-                <span class="block truncate text-ui-caption text-content">
-                  {{ item.categoryName || t('nav.uncategorized') }}
+                <span
+                  class="mt-0.5 flex min-w-0 items-center gap-1.5 text-ui-caption text-content"
+                  :title="item.categoryName || t('nav.uncategorized')"
+                >
+                  <Folder
+                    width="13"
+                    height="13"
+                    class="shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span class="truncate">
+                    {{ item.categoryName || t('nav.uncategorized') }}
+                  </span>
                 </span>
               </span>
-              <ArrowRight
+              <time
+                :datetime="item.modified"
+                class="col-start-2 row-start-2 whitespace-nowrap text-ui-caption tabular-nums text-content [@container_welcome_(min-width:32rem)]:col-start-3 [@container_welcome_(min-width:32rem)]:row-start-1"
+              >
+                {{ formatModified(item.modified) }}
+              </time>
+              <ChevronRight
                 width="16"
                 height="16"
-                class="shrink-0 text-content"
+                aria-hidden="true"
+                class="col-start-3 row-span-2 row-start-1 text-ui-muted [@container_welcome_(min-width:32rem)]:col-start-4 [@container_welcome_(min-width:32rem)]:row-span-1"
               />
             </button>
           </li>
         </ul>
-        <p
-          v-else
-          class="rounded-xl bg-[var(--workspace-nav-bg)] p-4 text-ui leading-6 text-content"
-        >
-          {{ t('workspaceStart.noRecent') }}
-        </p>
       </section>
     </div>
   </main>
 </template>
 
 <script setup lang="ts">
+import type { Ref } from 'vue';
 import ArrowRight from '~icons/lucide/arrow-right';
+import ChevronRight from '~icons/lucide/chevron-right';
+import Clock from '~icons/lucide/clock';
+import Folder from '~icons/lucide/folder';
+import Code from '~icons/lucide/code';
 import EditTwo from '~icons/lucide/square-pen';
 import FileCodeOne from '~icons/lucide/file-code';
 import Notebook from '~icons/lucide/notebook';
@@ -98,18 +169,33 @@ import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import { useConfigQuickSearch } from '@/composables/useConfigQuickSearch';
 import { getAllFiles } from '@/api/markdown';
+import { useLayoutStore } from '@/store/layout';
+import { navigateConfigRoute } from '@/utils/config-navigation';
+import { createRecentEditTimeFormatter } from '@/utils/time-format';
 import {
   buildWorkbenchRecentItems,
   type WorkbenchRecentItem
 } from '@/workbench/viewModel';
 import { CustomButton } from '@/components/UI';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const formatModified = computed(() =>
+  createRecentEditTimeFormatter(locale.value)
+);
 const router = useRouter();
+const layoutStore = useLayoutStore();
+const sidebarMode = inject<Ref<string>>('categorySidebarMode');
+const showAllContent = async () => {
+  await navigateConfigRoute(router, '/config/category/contentList', true);
+  if (sidebarMode) sidebarMode.value = 'all';
+  if (layoutStore.effectiveCategoryCollapsed) layoutStore.toggleCategoryPanel();
+};
 const { open: openSearch } = useConfigQuickSearch();
-const loading = ref(true);
 const loadError = ref(false);
-const recentItems = ref<WorkbenchRecentItem[]>([]);
+const recentItems = ref<WorkbenchRecentItem[] | null>(null);
+const emptyWorkspace = computed(
+  () => !loadError.value && recentItems.value?.length === 0
+);
 let loadGeneration = 0;
 let disposed = false;
 const create = (type: 'note' | 'code') =>
@@ -122,36 +208,30 @@ const actions = computed(() => [
     id: 'note',
     icon: EditTwo,
     label: t('nav.newNote'),
-    description: t('workspaceStart.noteDescription'),
     run: () => create('note')
   },
   {
     id: 'code',
-    icon: FileCodeOne,
+    icon: Code,
     label: t('fragmentType.newSnippet'),
-    description: t('workspaceStart.codeDescription'),
     run: () => create('code')
   },
   {
     id: 'search',
     icon: Search,
     label: t('titlebar.quickSearch'),
-    description: t('workspaceStart.searchDescription'),
     run: openSearch
   }
 ]);
 const loadRecent = async () => {
   const generation = ++loadGeneration;
-  loading.value = true;
   loadError.value = false;
   try {
     const files = await getAllFiles({ includeContent: false });
     if (!disposed && generation === loadGeneration)
-      recentItems.value = buildWorkbenchRecentItems(files, 4);
+      recentItems.value = buildWorkbenchRecentItems(files, 5);
   } catch {
     if (!disposed && generation === loadGeneration) loadError.value = true;
-  } finally {
-    if (!disposed && generation === loadGeneration) loading.value = false;
   }
 };
 const refreshRecent = () => void loadRecent();

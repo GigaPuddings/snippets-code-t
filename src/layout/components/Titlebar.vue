@@ -6,10 +6,29 @@
   >
     <nav
       v-if="isConfigRoute"
-      class="flex h-full shrink-0 items-center gap-1 px-2"
+      class="flex h-full shrink-0 items-center gap-2 px-2"
       :aria-label="t('titlebar.navigation')"
       data-tauri-drag-region
     >
+      <button
+        v-if="showSidebarToggle"
+        type="button"
+        class="ui-icon-button text-content"
+        :title="
+          sidebarCollapsed
+            ? t('titlebar.showSidebar')
+            : t('titlebar.hideSidebar')
+        "
+        :aria-label="
+          sidebarCollapsed
+            ? t('titlebar.showSidebar')
+            : t('titlebar.hideSidebar')
+        "
+        :aria-expanded="!sidebarCollapsed"
+        @click="toggleSidebar"
+      >
+        <LeftBar width="18" height="18" />
+      </button>
       <button
         type="button"
         class="ui-icon-button text-content disabled:opacity-30"
@@ -30,25 +49,6 @@
       >
         <ArrowRight width="18" height="18" />
       </button>
-      <button
-        v-if="showSidebarToggle"
-        type="button"
-        class="ui-icon-button text-content"
-        :title="
-          sidebarCollapsed
-            ? t('titlebar.showSidebar')
-            : t('titlebar.hideSidebar')
-        "
-        :aria-label="
-          sidebarCollapsed
-            ? t('titlebar.showSidebar')
-            : t('titlebar.hideSidebar')
-        "
-        :aria-expanded="!sidebarCollapsed"
-        @click="toggleSidebar"
-      >
-        <LeftBar width="18" height="18" />
-      </button>
     </nav>
     <!-- 搜索窗口品牌 -->
     <div v-if="!isConfigRoute" class="titlebar-left" data-tauri-drag-region>
@@ -67,55 +67,74 @@
       class="flex min-w-0 flex-1 items-center gap-2 pr-3 text-ui font-medium text-[var(--workspace-nav-text)]"
       data-tauri-drag-region
     >
-      <span
-        class="min-w-0 max-w-[40vw] truncate"
-        :title="activeTabTitle"
-        data-tauri-drag-region
-      >
-        {{ activeTabTitle }}
-      </span>
       <el-dropdown
         trigger="click"
         placement="bottom-start"
-        popper-class="view-menu-popper"
+        popper-class="titlebar-menu-popper titlebar-edit-menu"
         :show-arrow="false"
         class="shrink-0"
-        @visible-change="viewMenuOpen = $event"
-        @command="handleViewMenuCommand"
+        @visible-change="handleEditMenuVisibleChange"
+        @command="handleEditMenuCommand"
       >
         <button
           type="button"
           class="ui-action h-ui-icon-control-sm text-content"
           :class="{
-            'bg-[var(--settings-surface)] text-ui-heading': viewMenuOpen
+            'bg-[var(--settings-surface)] text-ui-heading': editMenuOpen
           }"
-          :title="t('titlebar.view')"
-          :aria-label="t('titlebar.view')"
-          :aria-expanded="viewMenuOpen"
-          @mousedown.stop
+          :aria-expanded="editMenuOpen"
+          @mousedown.stop.prevent="captureEditCommands"
         >
-          {{ t('titlebar.view') }}
+          {{ t('common.edit') }}
         </button>
         <template #dropdown>
           <el-dropdown-menu>
             <el-dropdown-item
-              v-for="tab in visibleTabs"
-              :key="tab.id"
-              :command="`navigate:${tab.id}`"
-              :aria-current="isTabActive(tab.path) ? 'page' : undefined"
+              v-for="item in editMenuItems"
+              :key="item.command"
+              :command="item.command"
+              :divided="item.divided"
+              :disabled="
+                item.command !== 'settings' && !editCommands[item.command]
+              "
             >
-              <span>{{ tab.label }}</span>
-              <Check
-                v-if="isTabActive(tab.path)"
-                class="ml-auto"
-                width="15"
-                height="15"
-                aria-hidden="true"
-              />
+              <span>{{ t(item.label) }}</span>
+              <kbd
+                v-if="item.shortcut"
+                class="ml-auto whitespace-nowrap font-ui text-ui-caption text-content"
+              >
+                {{ item.shortcut }}
+              </kbd>
             </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+      <el-dropdown
+        trigger="click"
+        placement="bottom-start"
+        popper-class="titlebar-menu-popper"
+        :show-arrow="false"
+        class="shrink-0"
+        @visible-change="windowMenuOpen = $event"
+        @command="handleWindowMenuCommand"
+      >
+        <button
+          type="button"
+          class="ui-action h-ui-icon-control-sm text-content"
+          :class="{
+            'bg-[var(--settings-surface)] text-ui-heading': windowMenuOpen
+          }"
+          :title="t('titlebar.windowMenu')"
+          :aria-label="t('titlebar.windowMenu')"
+          :aria-expanded="windowMenuOpen"
+          @mousedown.stop
+        >
+          {{ t('titlebar.windowMenu') }}
+        </button>
+        <template #dropdown>
+          <el-dropdown-menu>
             <el-dropdown-item
               command="toggleSidebar"
-              divided
               :disabled="!showSidebarToggle"
             >
               <span>
@@ -158,35 +177,54 @@
             <el-dropdown-item command="close" :disabled="isChangingState">
               <span>{{ t('titlebar.close') }}</span>
             </el-dropdown-item>
+            <el-dropdown-item
+              v-for="(tab, index) in visibleTabs"
+              :key="tab.id"
+              :divided="index === 0"
+              :command="`navigate:${tab.id}`"
+              :aria-current="isTabActive(tab.path) ? 'page' : undefined"
+            >
+              <span>{{ tab.label }}</span>
+              <Check
+                v-if="isTabActive(tab.path)"
+                class="ml-auto"
+                width="15"
+                height="15"
+                aria-hidden="true"
+              />
+            </el-dropdown-item>
+            <el-dropdown-item command="exitApp" divided>
+              <span>{{ t('titlebar.exitApp') }}</span>
+            </el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
       <el-dropdown
         trigger="click"
         placement="bottom-start"
-        popper-class="about-menu-popper"
+        popper-class="titlebar-menu-popper"
         :show-arrow="false"
         class="shrink-0"
-        @visible-change="aboutMenuOpen = $event"
-        @command="handleAboutMenuCommand"
+        @visible-change="helpMenuOpen = $event"
+        @command="handleHelpMenuCommand"
       >
         <button
           type="button"
           class="ui-action h-ui-icon-control-sm text-content"
           :class="{
-            'bg-[var(--settings-surface)] text-ui-heading': aboutMenuOpen
+            'bg-[var(--settings-surface)] text-ui-heading': helpMenuOpen
           }"
           :title="
-            hasUpdate ? t('titlebar.updateAvailable') : t('titlebar.about')
+            hasUpdate ? t('titlebar.updateAvailable') : t('titlebar.helpMenu')
           "
-          :aria-label="t('titlebar.about')"
-          :aria-expanded="aboutMenuOpen"
+          :aria-label="t('titlebar.helpMenu')"
+          :aria-expanded="helpMenuOpen"
           :aria-description="
             hasUpdate ? t('titlebar.updateAvailable') : undefined
           "
           @mousedown.stop
         >
-          <span>{{ t('titlebar.about') }}</span>
+          <span>{{ t('titlebar.helpMenu') }}</span>
           <span
             v-if="hasUpdate"
             class="absolute right-0 top-0 flex h-2 w-2"
@@ -220,9 +258,6 @@
                 v-if="hasUpdate"
                 class="ml-auto h-1.5 w-1.5 rounded-full bg-workbench-warning"
               ></span>
-            </el-dropdown-item>
-            <el-dropdown-item command="exitApp" divided>
-              <span>{{ t('titlebar.exitApp') }}</span>
             </el-dropdown-item>
           </el-dropdown-menu>
         </template>
@@ -464,9 +499,17 @@ import { appName, appVersion, initEnv } from '@/utils/env';
 import { invoke } from '@tauri-apps/api/core';
 import { useRouter, type RouteLocationRaw } from 'vue-router';
 import {
+  getConfigContentPath,
   getConfigSettingsTarget,
   navigateConfigRoute
 } from '@/utils/config-navigation';
+import { contentEditorKey } from '@/components/ContentItem/contentEditor';
+import {
+  getInputEditCommands,
+  type TextEditAction,
+  type TextEditCommands
+} from '@/utils/text-edit-commands';
+import modal from '@/utils/modal';
 import { useI18n } from 'vue-i18n';
 import ConfigQuickSearch from '@/components/ConfigQuickSearch/index.vue';
 import { CommonDialog } from '@/components/UI';
@@ -498,8 +541,41 @@ const {
 const { hasUpdate, checkForUpdates } = useUpdateAvailability();
 const aboutVisible = ref(false);
 const whatsNewVisible = ref(false);
-const viewMenuOpen = ref(false);
-const aboutMenuOpen = ref(false);
+const editMenuOpen = ref(false);
+const editCommands = shallowRef<TextEditCommands>({});
+const editMenuItems: {
+  command: TextEditAction | 'settings';
+  label: string;
+  shortcut?: string;
+  divided?: boolean;
+}[] = [
+  { command: 'undo', label: 'codeEditor.undo', shortcut: 'Ctrl+Z' },
+  { command: 'redo', label: 'codeEditor.redo', shortcut: 'Ctrl+Y' },
+  {
+    command: 'cut',
+    label: 'contextMenu.cut',
+    shortcut: 'Ctrl+X',
+    divided: true
+  },
+  { command: 'copy', label: 'contextMenu.copy', shortcut: 'Ctrl+C' },
+  { command: 'paste', label: 'contextMenu.paste', shortcut: 'Ctrl+V' },
+  { command: 'delete', label: 'common.delete' },
+  {
+    command: 'selectAll',
+    label: 'contextMenu.selectAll',
+    shortcut: 'Ctrl+A',
+    divided: true
+  },
+  {
+    command: 'settings',
+    label: 'titlebar.settings',
+    shortcut: 'Ctrl+,',
+    divided: true
+  }
+];
+let lastEditTarget: HTMLElement | null = null;
+const windowMenuOpen = ref(false);
+const helpMenuOpen = ref(false);
 const releaseNotesHtml = computed(() => markdownToHtml(releaseNotes));
 
 /** 搜索窗口的操作收纳与快捷搜索显示断点。 */
@@ -570,10 +646,6 @@ watch(
   () => router.currentRoute.value.path,
   () => clearContentSearch()
 );
-const activeTabTitle = computed(() => {
-  const key = getConfigTabLabelKey(router.currentRoute.value.path);
-  return key ? t(key) : state.appName || 'Snippets Code';
-});
 // Vue Router updates its history state before publishing the current route.
 // Only follow in-app config entries; never navigate to another webview's root.
 const canGoBack = computed(() => {
@@ -606,25 +678,90 @@ const isContentDetailRoute = computed(
     router.currentRoute.value.name === 'Content' &&
     Boolean(router.currentRoute.value.params.id)
 );
-const navigateTo = (path: RouteLocationRaw) => {
-  navigateConfigRoute(router, path).catch((error) => {
+const activeEditor = inject(contentEditorKey, null);
+const documentEditor = computed(() => {
+  const editor = activeEditor?.value;
+  const route = router.currentRoute.value;
+  return isContentDetailRoute.value &&
+    editor &&
+    getConfigContentPath(route.params.id) === getConfigContentPath(editor.id)
+    ? editor
+    : null;
+});
+const navigateTo = (path: RouteLocationRaw, replace = false) => {
+  navigateConfigRoute(router, path, replace).catch((error) => {
     console.warn('[Titlebar] navigation failed:', error);
   });
 };
 
-const handleAboutMenuCommand = async (command: string): Promise<void> => {
+const trackEditTarget = (event: FocusEvent): void => {
+  if (
+    event.target instanceof HTMLElement &&
+    !event.target.closest('.titlebar, .titlebar-menu-popper')
+  ) {
+    lastEditTarget = event.target;
+  }
+};
+
+const captureEditCommands = (): void => {
+  const target = lastEditTarget;
+  const routePath = router.currentRoute.value.fullPath;
+  if (
+    target?.isConnected &&
+    target.getClientRects().length > 0 &&
+    (target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement)
+  ) {
+    editCommands.value = getInputEditCommands(
+      target,
+      () => router.currentRoute.value.fullPath === routePath
+    );
+    return;
+  }
+  editCommands.value = documentEditor.value?.editCommands() ?? {};
+  // Plain reading selections can be copied without selecting the entire page.
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed && !target?.closest('.cm-editor')) {
+    const text = selection.toString();
+    editCommands.value = { copy: () => navigator.clipboard.writeText(text) };
+  }
+};
+
+const handleEditMenuVisibleChange = (visible: boolean): void => {
+  if (visible) captureEditCommands();
+  else editCommands.value = {};
+  editMenuOpen.value = visible;
+};
+
+const handleEditMenuCommand = async (
+  command: TextEditAction | 'settings'
+): Promise<void> => {
+  if (command === 'settings') {
+    navigateTo(getConfigSettingsTarget());
+    return;
+  }
+  const run = editCommands.value[command];
+  // Let the dropdown finish closing before returning focus to the editor/input.
+  await nextTick();
+  try {
+    await run?.();
+  } catch (error) {
+    console.warn('[Titlebar] edit command failed:', error);
+    modal.error(t('codeEditor.clipboardFailed'));
+  }
+};
+
+const handleHelpMenuCommand = async (command: string): Promise<void> => {
   if (command === 'aboutApp') {
     aboutVisible.value = true;
   } else if (command === 'whatsNew') {
     whatsNewVisible.value = true;
   } else if (command === 'checkUpdate') {
     await checkForUpdates();
-  } else if (command === 'exitApp') {
-    await invoke('exit_application');
   }
 };
 
-const handleViewMenuCommand = async (command: string): Promise<void> => {
+const handleWindowMenuCommand = async (command: string): Promise<void> => {
   const tab = visibleTabs.value.find(
     (item) => command === `navigate:${item.id}`
   );
@@ -633,6 +770,9 @@ const handleViewMenuCommand = async (command: string): Promise<void> => {
     return;
   }
   switch (command) {
+    case 'exitApp':
+      await invoke('exit_application');
+      break;
     case 'toggleSidebar':
       if (showSidebarToggle.value) toggleSidebar();
       break;
@@ -648,6 +788,19 @@ const handleViewMenuCommand = async (command: string): Promise<void> => {
 };
 
 const handleGlobalKeydown = (event: KeyboardEvent) => {
+  if (
+    isConfigRoute.value &&
+    !event.isComposing &&
+    !event.altKey &&
+    !event.shiftKey &&
+    (event.ctrlKey || event.metaKey) &&
+    event.key === ','
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    navigateTo(getConfigSettingsTarget());
+    return;
+  }
   if (
     !canQuickSearch.value ||
     event.isComposing ||
@@ -705,6 +858,7 @@ const handleMoreMenuCommand = (command: string) => {
 
 onMounted(async () => {
   window.addEventListener('keydown', handleGlobalKeydown, true);
+  document.addEventListener('focusin', trackEditTarget);
   const results = await Promise.allSettled([
     initEnv().then(() => {
       state.appName = appName;
@@ -721,6 +875,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleGlobalKeydown, true);
+  document.removeEventListener('focusin', trackEditTarget);
 });
 </script>
 
@@ -735,7 +890,7 @@ onUnmounted(() => {
   @apply relative flex items-center justify-between rounded-t-md w-full h-10 leading-10 select-none pr-1 gap-1 font-ui;
 
   z-index: 50;
-  min-width: 0; /* 允许 flex 子项收缩 */
+  min-width: 0;
   cursor: grab;
   background-color: var(--categories-panel-bg);
   box-shadow: none;
@@ -925,7 +1080,7 @@ onUnmounted(() => {
 }
 
 /* 窄屏（≤880px）：缩小间距 */
-@media (width <= 880px) {
+@media (width <=880px) {
   .titlebar {
     gap: 2px;
   }
@@ -945,7 +1100,7 @@ onUnmounted(() => {
 }
 
 /* 极窄屏（≤640px）：应用名截断。 */
-@media (width <= 640px) {
+@media (width <=640px) {
   .titlebar-app-name {
     max-width: 7em;
   }
