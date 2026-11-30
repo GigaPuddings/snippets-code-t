@@ -72,23 +72,13 @@ export interface OcrTextBlock {
   fontSize: number;
   lineHeight: number;
   angle: number;
-  translatedText?: string;
   isCodeBlock?: boolean;
-}
-
-// 采样颜色信息
-export interface SampledColor {
-  r: number; // 0-255
-  g: number; // 0-255
-  b: number; // 0-255
-  brightness: number; // 0-255，亮度值
 }
 
 // AI 翻译加载阶段，用于展示分步进度提示
 export type AiTranslationLoadingStage = 'starting-service' | 'translating';
 
 export interface TranslationOverlay {
-  blocks: OcrTextBlock[];
   /** Original OCR boxes, relative to the selection in CSS pixels. */
   sourceBlocks?: OcrTextBlock[];
   paragraphBlocks?: import('./OcrLayoutReflow').ParagraphBlock[];
@@ -99,7 +89,6 @@ export interface TranslationOverlay {
   errorMessage?: string;
   readingText?: string;
   unpositionedParagraphs?: import('./OcrLayoutReflow').TranslationParagraph[];
-  backgroundSample?: SampledColor;
   partialFailureCount?: number;
   completed?: number;
   total?: number;
@@ -160,12 +149,4 @@ export interface ColorPickerState {
   previewImage?: ImageBitmap;
   zoomFactor: number;
   isCopied: boolean;
-}
-
-// 覆盖层样式
-export interface OverlayStyle {
-  backgroundColor: string; // 背景颜色（带透明度）
-  textColor: string; // 文字颜色
-  borderRadius: number; // 圆角半径
-  padding: number; // 内边距
 }

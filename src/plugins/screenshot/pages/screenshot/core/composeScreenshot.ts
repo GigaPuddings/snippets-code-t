@@ -3,7 +3,7 @@ import { MosaicAnnotation } from '../annotations/MosaicAnnotation';
 import { clampCornerRadius } from '../utils/geometry';
 import type { DrawingContext, Rect } from './types';
 
-export type ScreenshotOutput = 'image' | 'recognition' | 'translation';
+export type ScreenshotOutput = 'image' | 'recognition';
 
 /** Render synchronously from one frozen capture before handing any pixels to IPC. */
 export function composeScreenshot(
@@ -12,8 +12,7 @@ export function composeScreenshot(
   scale: number,
   annotations: readonly BaseAnnotation[],
   radius: number,
-  output: ScreenshotOutput,
-  drawTranslation?: (ctx: CanvasRenderingContext2D) => void
+  output: ScreenshotOutput
 ): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   const left = Math.round(bounds.x * scale);
@@ -48,13 +47,6 @@ export function composeScreenshot(
       if (annotation instanceof MosaicAnnotation)
         annotation.drawOpaqueMask(context);
     }
-  }
-  if (output === 'translation') {
-    if (!drawTranslation) throw new Error('Translation unavailable');
-    ctx.save();
-    ctx.setTransform(scale, 0, 0, scale, -left, -top);
-    drawTranslation(ctx);
-    ctx.restore();
   }
   const corner = clampCornerRadius(radius, bounds.width, bounds.height) * scale;
   if (corner) {

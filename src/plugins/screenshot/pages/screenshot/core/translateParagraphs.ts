@@ -161,9 +161,6 @@ export async function translateParagraphs(
             results.push(parts.join(''));
           }
           signal.throwIfAborted();
-          paragraph.blocks.forEach((block, index) => {
-            block.translatedText = results[index];
-          });
           paragraph.translatedText = results.join(' ');
         } else {
           paragraph.translatedText = paragraph.isCodeBlock

@@ -9,7 +9,6 @@ import {
 } from '../annotations/RectangleAnnotation';
 import { loadToolPreferences, saveToolPreferences } from './toolPreferences';
 import { AnnotationFactory } from './AnnotationFactory';
-import { CanvasPool } from './CanvasPool';
 import { LazyLoader } from './LazyLoader';
 import {
   Point,
@@ -21,8 +20,6 @@ import {
   ColorPickerState,
   OcrTextBlock,
   TranslationOverlay,
-  SampledColor,
-  OverlayStyle,
   AnnotationData,
   SelectionCandidate
 } from './types';
@@ -54,7 +51,7 @@ import {
   distance,
   rectFromPoints
 } from '../utils/geometry';
-import { reflowOcrBlocks, type ParagraphBlock } from './OcrLayoutReflow';
+import { reflowOcrBlocks } from './OcrLayoutReflow';
 import { VisualSnapClient } from './VisualSnapClient';
 import { SelectionCandidateStabilizer } from './SelectionCandidateStabilizer';
 import {
@@ -199,7 +196,6 @@ export class ScreenshotManager {
 
   // 翻译覆盖层状态
   private translationOverlay: TranslationOverlay = {
-    blocks: [],
     isVisible: false,
     isLoading: false,
     sourceLanguage: 'auto',
@@ -209,9 +205,6 @@ export class ScreenshotManager {
 
   // 离线模型后端激活状态
   private offlineModelActivated = false;
-
-  // Canvas 池
-  private canvasPool = CanvasPool.getInstance();
 
   // 回调函数
   private onStateChange?: () => void;
@@ -1967,794 +1960,6 @@ export class ScreenshotManager {
     }
   }
 
-  // Render translated pixels only for an explicit translated-image export.
-  private drawTranslationOverlay(ctx: CanvasRenderingContext2D): void {
-    if (!this.selectionRect) return;
-
-    ctx.save();
-
-    const { x, y, width, height } = this.selectionRect;
-    const padding = 8;
-
-    // Loading and errors live in the accessible toolbar. Leave the original
-    // selection readable until there are positioned results to paint.
-    if (
-      !this.translationOverlay.blocks.length ||
-      this.translationOverlay.errorMessage
-    ) {
-      ctx.restore();
-      return;
-    }
-
-    // 1. 采样整个选区的背景颜色
-    const sampleRect: Rect = { x, y, width, height };
-    const sampledColor = (this.translationOverlay.backgroundSample ??=
-      this.sampleRegionColor(sampleRect));
-
-    // 2. 计算统一的背景色和文字色
-    const isDarkBackground = sampledColor.brightness < 128;
-    let backgroundColor: string;
-    let textColor: string;
-
-    if (isDarkBackground) {
-      const bgR = Math.max(0, Math.round(sampledColor.r * 0.1));
-      const bgG = Math.max(0, Math.round(sampledColor.g * 0.1));
-      const bgB = Math.max(0, Math.round(sampledColor.b * 0.1));
-      backgroundColor = `rgba(${bgR}, ${bgG}, ${bgB}, 0.95)`;
-      textColor = 'rgba(255, 255, 255, 0.9)';
-    } else {
-      const bgR = Math.min(
-        255,
-        Math.round(sampledColor.r + (255 - sampledColor.r) * 0.95)
-      );
-      const bgG = Math.min(
-        255,
-        Math.round(sampledColor.g + (255 - sampledColor.g) * 0.95)
-      );
-      const bgB = Math.min(
-        255,
-        Math.round(sampledColor.b + (255 - sampledColor.b) * 0.95)
-      );
-      backgroundColor = `rgba(${bgR}, ${bgG}, ${bgB}, 0.95)`;
-      textColor = 'rgba(0, 0, 0, 0.85)';
-    }
-
-    // 3. 绘制统一的背景覆盖整个选区
-    ctx.fillStyle = backgroundColor;
-    ctx.fillRect(x, y, width, height);
-
-    // 4. 按语义段落渲染翻译文本，使用段落覆盖区域和原文字体大小
-    ctx.fillStyle = textColor;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-
-    const renderBlocks = this.translationOverlay.paragraphBlocks?.length
-      ? this.translationOverlay.paragraphBlocks.filter(
-          (p) => p.translationStatus !== 'pending'
-        )
-      : this.translationOverlay.blocks.map(
-          (block): ParagraphBlock => ({
-            text: block.text,
-            translatedText: block.translatedText,
-            blocks: [block],
-            bbox: {
-              x: block.x,
-              y: block.y,
-              width: block.width,
-              height: block.height
-            },
-            isCodeBlock: block.isCodeBlock,
-            isStructuredBlock: false,
-            fontSize: block.fontSize,
-            lineHeight: block.lineHeight,
-            angle: block.angle
-          })
-        );
-
-    const structuredBlocks = renderBlocks.filter(
-      (block) => block.isStructuredBlock
-    );
-    const naturalBlocks = renderBlocks.filter(
-      (block) => !block.isStructuredBlock
-    );
-
-    if (naturalBlocks.length > 0) {
-      this.drawFlowedTranslationBlocks(
-        ctx,
-        naturalBlocks,
-        x,
-        y,
-        padding,
-        width,
-        height
-      );
-    }
-
-    for (const block of structuredBlocks) {
-      this.drawStructuredTranslationBlock(
-        ctx,
-        block,
-        x,
-        y,
-        padding,
-        width,
-        height
-      );
-    }
-
-    ctx.restore();
-  }
-
-  private drawFlowedTranslationBlocks(
-    ctx: CanvasRenderingContext2D,
-    paragraphs: ParagraphBlock[],
-    selectionX: number,
-    selectionY: number,
-    padding: number,
-    selectionWidth: number,
-    selectionHeight: number
-  ): void {
-    const visibleParagraphs = [...paragraphs]
-      .filter((paragraph) =>
-        (paragraph.translatedText || paragraph.text).trim()
-      )
-      .sort((a, b) => {
-        const yDiff = a.bbox.y - b.bbox.y;
-        return Math.abs(yDiff) > 4 ? yDiff : a.bbox.x - b.bbox.x;
-      });
-
-    if (visibleParagraphs.length === 0) {
-      return;
-    }
-
-    const availableHeight = Math.max(24, selectionHeight - padding * 2);
-    const selectionRightPadding = padding;
-
-    const buildLayouts = (
-      scale: number,
-      forceFullWidth: boolean,
-      compact: boolean
-    ) => {
-      return visibleParagraphs.map((paragraph) => {
-        const text = (paragraph.translatedText || paragraph.text).trim();
-        const baseFontSize = Math.max(
-          12,
-          Math.min(paragraph.fontSize || 16, 48)
-        );
-        const fontSize = Math.max(8, Math.round(baseFontSize * scale));
-        const fontFamily = paragraph.isCodeBlock
-          ? '"Consolas", "Monaco", monospace'
-          : '"Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", sans-serif';
-        const originalInset = Math.max(
-          padding,
-          Math.min(paragraph.bbox.x + padding, selectionWidth * 0.38)
-        );
-        const leftInset = forceFullWidth ? padding : originalInset;
-        const maxWidth = Math.max(
-          48,
-          selectionWidth - leftInset - selectionRightPadding
-        );
-        const rawLineHeight = paragraph.lineHeight || fontSize * 1.35;
-        const lineHeight = Math.max(
-          fontSize * (compact ? 1.04 : 1.14),
-          Math.min(rawLineHeight * scale, fontSize * (compact ? 1.18 : 1.42))
-        );
-
-        ctx.font = `${fontSize}px ${fontFamily}`;
-        return {
-          text,
-          fontSize,
-          fontFamily,
-          lineHeight,
-          paragraphGap: compact
-            ? Math.max(1, lineHeight * 0.16)
-            : Math.max(3, lineHeight * 0.35),
-          x: selectionX + leftInset,
-          lines: this.wrapTextToLines(ctx, text, maxWidth)
-        };
-      });
-    };
-
-    const getLayoutHeight = (
-      layouts: ReturnType<typeof buildLayouts>
-    ): number => {
-      return layouts.reduce((height, layout, index) => {
-        const gap = index === layouts.length - 1 ? 0 : layout.paragraphGap;
-        return height + layout.lines.length * layout.lineHeight + gap;
-      }, 0);
-    };
-
-    let layouts = buildLayouts(1, false, false);
-    let layoutHeight = getLayoutHeight(layouts);
-
-    if (layoutHeight > availableHeight) {
-      const fitScale = Math.max(0.56, availableHeight / layoutHeight);
-      layouts = buildLayouts(fitScale, false, false);
-      layoutHeight = getLayoutHeight(layouts);
-    }
-
-    if (layoutHeight > availableHeight) {
-      layouts = buildLayouts(1, true, false);
-      layoutHeight = getLayoutHeight(layouts);
-    }
-
-    if (layoutHeight > availableHeight) {
-      const fitScale = Math.max(0.38, (availableHeight / layoutHeight) * 0.96);
-      layouts = buildLayouts(fitScale, true, true);
-      layoutHeight = getLayoutHeight(layouts);
-    }
-
-    if (layoutHeight > availableHeight) {
-      const fitScale = Math.max(0.3, (availableHeight / layoutHeight) * 0.94);
-      layouts = buildLayouts(fitScale, true, true);
-      layoutHeight = getLayoutHeight(layouts);
-    }
-
-    const firstSourceY = Math.min(
-      ...visibleParagraphs.map((paragraph) => paragraph.bbox.y)
-    );
-    const sourceStartY =
-      selectionY +
-      Math.max(padding, Math.min(firstSourceY, selectionHeight - padding));
-    const bottomLimit = selectionY + selectionHeight - padding;
-    let currentY =
-      sourceStartY + layoutHeight > bottomLimit
-        ? selectionY + padding
-        : sourceStartY;
-
-    for (const layout of layouts) {
-      ctx.font = `${layout.fontSize}px ${layout.fontFamily}`;
-      for (const line of layout.lines) {
-        ctx.fillText(line, layout.x, currentY);
-        currentY += layout.lineHeight;
-      }
-      currentY += layout.paragraphGap;
-    }
-  }
-
-  private drawStructuredTranslationBlock(
-    ctx: CanvasRenderingContext2D,
-    paragraph: ParagraphBlock,
-    selectionX: number,
-    selectionY: number,
-    padding: number,
-    selectionWidth: number,
-    selectionHeight: number
-  ): void {
-    const sortedBlocks = [...paragraph.blocks].sort((a, b) => a.x - b.x);
-    const fontSize = Math.max(12, Math.min(paragraph.fontSize || 14, 32));
-    const lineHeight = paragraph.lineHeight || fontSize * 1.35;
-    ctx.font = `${fontSize}px "Consolas", "Monaco", monospace`;
-
-    for (const sourceBlock of sortedBlocks) {
-      const text = sourceBlock.translatedText || sourceBlock.text;
-      if (!text.trim()) continue;
-
-      const blockX = selectionX + sourceBlock.x + Math.min(4, padding);
-      const blockY = selectionY + sourceBlock.y;
-      const nextColumn = sortedBlocks.find((item) => item.x > sourceBlock.x);
-      const maxWidth = nextColumn
-        ? Math.max(sourceBlock.width, nextColumn.x - sourceBlock.x - 8)
-        : Math.max(sourceBlock.width, selectionWidth - sourceBlock.x - padding);
-      const lines = this.wrapTextToLines(ctx, text.trim(), maxWidth);
-      let currentY = blockY;
-
-      for (const line of lines) {
-        if (currentY + fontSize > selectionY + selectionHeight) break;
-        ctx.fillText(line, blockX, currentY);
-        currentY += lineHeight;
-      }
-    }
-  }
-
-  /**
-   * 将文字按宽度换行，返回行数组
-   */
-  private wrapTextToLines(
-    ctx: CanvasRenderingContext2D,
-    text: string,
-    maxWidth: number
-  ): string[] {
-    const normalizedText = text.replace(/\s+/g, ' ').trim();
-    if (!normalizedText) {
-      return [];
-    }
-
-    const lines: string[] = [];
-    const tokens = /\s/.test(normalizedText)
-      ? normalizedText.split(/(\s+)/).filter((token) => token.length > 0)
-      : Array.from(normalizedText);
-    let line = '';
-
-    const pushLongToken = (token: string) => {
-      let chunk = '';
-      for (const char of Array.from(token)) {
-        const testChunk = chunk + char;
-        if (ctx.measureText(testChunk).width > maxWidth && chunk !== '') {
-          lines.push(chunk);
-          chunk = char;
-        } else {
-          chunk = testChunk;
-        }
-      }
-
-      line = chunk;
-    };
-
-    for (const token of tokens) {
-      const isWhitespace = /^\s+$/.test(token);
-      const normalizedToken = isWhitespace ? ' ' : token;
-      const testLine = line + normalizedToken;
-
-      if (ctx.measureText(testLine).width <= maxWidth) {
-        line = testLine;
-        continue;
-      }
-
-      if (line.trim()) {
-        lines.push(line.trimEnd());
-        line = '';
-      }
-
-      if (isWhitespace) {
-        continue;
-      }
-
-      if (ctx.measureText(normalizedToken).width > maxWidth) {
-        pushLongToken(normalizedToken);
-      } else {
-        line = normalizedToken;
-      }
-    }
-
-    if (line.trim()) {
-      lines.push(line.trimEnd());
-    }
-
-    return lines;
-  }
-
-  /**
-   * 从背景图像采样指定区域的平均颜色
-   * @param rect 采样区域（相对于canvas的坐标）
-   * @param sampleSize 采样点数量（默认16）
-   * @returns 采样得到的颜色信息，包含RGB值和亮度值
-   */
-  public sampleRegionColor(rect: Rect, sampleSize: number = 16): SampledColor {
-    // 默认返回值（白色背景）
-    const defaultColor: SampledColor = {
-      r: 255,
-      g: 255,
-      b: 255,
-      brightness: 255
-    };
-
-    if (!this.backgroundImage) {
-      return defaultColor;
-    }
-
-    // 从 Canvas 池获取临时 canvas
-    const dpr = window.devicePixelRatio || 1;
-    const physicalWidth = Math.max(1, Math.ceil(Math.sqrt(sampleSize)) * 2);
-    const physicalHeight = physicalWidth;
-
-    const tempCanvas = this.canvasPool.acquire(physicalWidth, physicalHeight);
-    const tempCtx = tempCanvas.getContext('2d');
-    if (!tempCtx) {
-      this.canvasPool.release(tempCanvas);
-      return defaultColor;
-    }
-
-    // 计算背景图像中对应的区域
-    // 背景图像是全屏截图，需要根据canvas位置计算
-    const bgWidth = this.backgroundImage.width;
-    const bgHeight = this.backgroundImage.height;
-    const canvasWidth = this.canvas.width / dpr;
-    const canvasHeight = this.canvas.height / dpr;
-
-    // 计算缩放比例
-    const scaleX = bgWidth / canvasWidth;
-    const scaleY = bgHeight / canvasHeight;
-
-    // 计算在背景图像中的源区域
-    const srcX = rect.x * scaleX;
-    const srcY = rect.y * scaleY;
-    const srcWidth = rect.width * scaleX;
-    const srcHeight = rect.height * scaleY;
-
-    // 绘制背景图像的对应区域到临时canvas
-    try {
-      tempCtx.drawImage(
-        this.backgroundImage,
-        srcX,
-        srcY,
-        srcWidth,
-        srcHeight,
-        0,
-        0,
-        physicalWidth,
-        physicalHeight
-      );
-    } catch (error) {
-      logger.error('[截图] 采样区域绘制失败', error);
-      this.canvasPool.release(tempCanvas);
-      return defaultColor;
-    }
-
-    // 获取像素数据
-    let imageData: ImageData;
-    try {
-      imageData = tempCtx.getImageData(0, 0, physicalWidth, physicalHeight);
-    } catch (error) {
-      logger.error('[截图] 获取像素数据失败', error);
-      this.canvasPool.release(tempCanvas);
-      return defaultColor;
-    }
-
-    const data = imageData.data;
-
-    // 计算采样点的位置（均匀分布在区域内）
-    // 使用 4x4 网格采样（共16个点）
-    const gridSize = Math.ceil(Math.sqrt(sampleSize));
-    const stepX = physicalWidth / (gridSize + 1);
-    const stepY = physicalHeight / (gridSize + 1);
-
-    let totalR = 0;
-    let totalG = 0;
-    let totalB = 0;
-    let sampleCount = 0;
-
-    for (let row = 1; row <= gridSize; row++) {
-      for (let col = 1; col <= gridSize; col++) {
-        if (sampleCount >= sampleSize) break;
-
-        const x = Math.floor(col * stepX);
-        const y = Math.floor(row * stepY);
-
-        // 确保坐标在有效范围内
-        if (x >= 0 && x < physicalWidth && y >= 0 && y < physicalHeight) {
-          const index = (y * physicalWidth + x) * 4;
-
-          if (index >= 0 && index + 2 < data.length) {
-            totalR += data[index];
-            totalG += data[index + 1];
-            totalB += data[index + 2];
-            sampleCount++;
-          }
-        }
-      }
-    }
-
-    // 释放 canvas 回池
-    this.canvasPool.release(tempCanvas);
-
-    // 计算平均值
-    if (sampleCount === 0) {
-      return defaultColor;
-    }
-
-    const avgR = Math.round(totalR / sampleCount);
-    const avgG = Math.round(totalG / sampleCount);
-    const avgB = Math.round(totalB / sampleCount);
-
-    // 使用 getBrightness 方法计算亮度值
-    const brightness = this.getBrightness(avgR, avgG, avgB);
-
-    return {
-      r: avgR,
-      g: avgG,
-      b: avgB,
-      brightness
-    };
-  }
-
-  /**
-   * 计算颜色的亮度值
-   * 使用标准公式: brightness = 0.299*R + 0.587*G + 0.114*B
-   * @param r 红色分量 (0-255)
-   * @param g 绿色分量 (0-255)
-   * @param b 蓝色分量 (0-255)
-   * @returns 亮度值 (0-255)
-   */
-  public getBrightness(r: number, g: number, b: number): number {
-    // 确保输入值在有效范围内
-    const clampedR = Math.max(0, Math.min(255, r));
-    const clampedG = Math.max(0, Math.min(255, g));
-    const clampedB = Math.max(0, Math.min(255, b));
-
-    // 使用标准亮度计算公式
-    // 这个公式基于人眼对不同颜色的敏感度：绿色最敏感，红色次之，蓝色最不敏感
-    return Math.round(0.299 * clampedR + 0.587 * clampedG + 0.114 * clampedB);
-  }
-
-  /**
-   * 根据采样颜色计算覆盖层样式
-   * 深色背景（亮度 < 128）：使用深色半透明背景 + 浅色文字
-   * 浅色背景（亮度 >= 128）：使用浅色半透明背景 + 深色文字
-   * @param sampledColor 采样得到的背景颜色
-   * @returns 覆盖层样式
-   */
-  public calculateOverlayStyle(sampledColor: SampledColor): OverlayStyle {
-    const { brightness } = sampledColor;
-    const isDarkBackground = brightness < 128;
-
-    // 根据背景亮度计算透明度（0.85-0.95）
-    // 背景越暗或越亮（极端值），透明度越高，以确保文字可读性
-    const normalizedBrightness = brightness / 255;
-    const distanceFromMiddle = Math.abs(normalizedBrightness - 0.5) * 2; // 0-1
-    const alpha = 0.85 + distanceFromMiddle * 0.1; // 0.85-0.95
-
-    let backgroundColor: string;
-    let textColor: string;
-
-    if (isDarkBackground) {
-      // 深色背景：使用深色半透明背景（亮度 < 64）+ 浅色文字
-      // 背景色基于原色调整，使其更暗
-      const bgR = Math.max(0, Math.round(sampledColor.r * 0.2));
-      const bgG = Math.max(0, Math.round(sampledColor.g * 0.2));
-      const bgB = Math.max(0, Math.round(sampledColor.b * 0.2));
-      backgroundColor = `rgba(${bgR}, ${bgG}, ${bgB}, ${alpha})`;
-
-      // 浅色文字（白色或接近白色）
-      textColor = 'rgba(255, 255, 255, 0.95)';
-    } else {
-      // 浅色背景：使用浅色半透明背景（亮度 >= 200）+ 深色文字
-      // 背景色基于原色调整，使其更亮
-      const bgR = Math.min(
-        255,
-        Math.round(sampledColor.r + (255 - sampledColor.r) * 0.8)
-      );
-      const bgG = Math.min(
-        255,
-        Math.round(sampledColor.g + (255 - sampledColor.g) * 0.8)
-      );
-      const bgB = Math.min(
-        255,
-        Math.round(sampledColor.b + (255 - sampledColor.b) * 0.8)
-      );
-      backgroundColor = `rgba(${bgR}, ${bgG}, ${bgB}, ${alpha})`;
-
-      // 深色文字（黑色或接近黑色）
-      textColor = 'rgba(0, 0, 0, 0.9)';
-    }
-
-    return {
-      backgroundColor,
-      textColor,
-      borderRadius: 3, // 轻微圆角（2-4px范围内）
-      padding: 4 // 内边距
-    };
-  }
-
-  /**
-   * 检测指定区域是否为纯色（颜色方差小于阈值）
-   * 通过计算采样点的颜色方差来判断区域是否为纯色
-   * @param rect 检测区域（相对于canvas的坐标）
-   * @param threshold 方差阈值，默认100，方差小于此值认为是纯色
-   * @param sampleSize 采样点数量，默认16
-   * @returns 是否为纯色区域
-   */
-  public isUniformColor(
-    rect: Rect,
-    threshold: number = 100,
-    sampleSize: number = 16
-  ): boolean {
-    if (!this.backgroundImage) {
-      return false;
-    }
-
-    // 从 Canvas 池获取临时 canvas
-    const dpr = window.devicePixelRatio || 1;
-    const physicalWidth = Math.round(rect.width * dpr);
-    const physicalHeight = Math.round(rect.height * dpr);
-
-    const tempCanvas = this.canvasPool.acquire(physicalWidth, physicalHeight);
-    const tempCtx = tempCanvas.getContext('2d');
-    if (!tempCtx) {
-      this.canvasPool.release(tempCanvas);
-      return false;
-    }
-
-    // 计算背景图像中对应的区域
-    const bgWidth = this.backgroundImage.width;
-    const bgHeight = this.backgroundImage.height;
-    const canvasWidth = this.canvas.width / dpr;
-    const canvasHeight = this.canvas.height / dpr;
-
-    // 计算缩放比例
-    const scaleX = bgWidth / canvasWidth;
-    const scaleY = bgHeight / canvasHeight;
-
-    // 计算在背景图像中的源区域
-    const srcX = rect.x * scaleX;
-    const srcY = rect.y * scaleY;
-    const srcWidth = rect.width * scaleX;
-    const srcHeight = rect.height * scaleY;
-
-    // 绘制背景图像的对应区域到临时canvas
-    try {
-      tempCtx.drawImage(
-        this.backgroundImage,
-        srcX,
-        srcY,
-        srcWidth,
-        srcHeight,
-        0,
-        0,
-        physicalWidth,
-        physicalHeight
-      );
-    } catch (error) {
-      logger.error('[截图] isUniformColor: 采样区域绘制失败', error);
-      this.canvasPool.release(tempCanvas);
-      return false;
-    }
-
-    // 获取像素数据
-    let imageData: ImageData;
-    try {
-      imageData = tempCtx.getImageData(0, 0, physicalWidth, physicalHeight);
-    } catch (error) {
-      logger.error('[截图] isUniformColor: 获取像素数据失败', error);
-      this.canvasPool.release(tempCanvas);
-      return false;
-    }
-
-    const data = imageData.data;
-
-    // 计算采样点的位置（均匀分布在区域内）
-    const gridSize = Math.ceil(Math.sqrt(sampleSize));
-    const stepX = physicalWidth / (gridSize + 1);
-    const stepY = physicalHeight / (gridSize + 1);
-
-    // 收集采样点的颜色值
-    const samples: Array<{ r: number; g: number; b: number }> = [];
-
-    for (let row = 1; row <= gridSize; row++) {
-      for (let col = 1; col <= gridSize; col++) {
-        if (samples.length >= sampleSize) break;
-
-        const x = Math.floor(col * stepX);
-        const y = Math.floor(row * stepY);
-
-        // 确保坐标在有效范围内
-        if (x >= 0 && x < physicalWidth && y >= 0 && y < physicalHeight) {
-          const index = (y * physicalWidth + x) * 4;
-
-          if (index >= 0 && index + 2 < data.length) {
-            samples.push({
-              r: data[index],
-              g: data[index + 1],
-              b: data[index + 2]
-            });
-          }
-        }
-      }
-    }
-
-    // 释放 canvas 回池
-    this.canvasPool.release(tempCanvas);
-
-    // 如果采样点不足，无法判断
-    if (samples.length < 2) {
-      return false;
-    }
-
-    // 计算每个通道的平均值
-    const avgR = samples.reduce((sum, s) => sum + s.r, 0) / samples.length;
-    const avgG = samples.reduce((sum, s) => sum + s.g, 0) / samples.length;
-    const avgB = samples.reduce((sum, s) => sum + s.b, 0) / samples.length;
-
-    // 计算每个通道的方差
-    const varianceR =
-      samples.reduce((sum, s) => sum + Math.pow(s.r - avgR, 2), 0) /
-      samples.length;
-    const varianceG =
-      samples.reduce((sum, s) => sum + Math.pow(s.g - avgG, 2), 0) /
-      samples.length;
-    const varianceB =
-      samples.reduce((sum, s) => sum + Math.pow(s.b - avgB, 2), 0) /
-      samples.length;
-
-    // 计算总方差（三个通道方差的平均值）
-    const totalVariance = (varianceR + varianceG + varianceB) / 3;
-
-    // 方差小于阈值则认为是纯色
-    return totalVariance < threshold;
-  }
-
-  /**
-   * 根据OCR块高度估算合适的字体大小
-   * 基础公式: fontSize = blockHeight * 0.8
-   * 边界约束: fontSize = clamp(fontSize, 12, blockHeight * 0.85)
-   * @param blockHeight OCR块的高度
-   * @returns 估算的字体大小
-   */
-  public estimateFontSize(blockHeight: number): number {
-    // 处理异常输入
-    if (blockHeight <= 0) {
-      return 12; // 返回最小字体大小
-    }
-
-    // 基础公式：字体大小为块高度的80%
-    const baseFontSize = blockHeight * 0.8;
-
-    // 计算最大字体大小（块高度的85%）
-    const maxFontSize = blockHeight * 0.85;
-
-    // 边界约束：最小12px，最大为块高度的85%
-    const minFontSize = 12;
-    const clampedFontSize = Math.max(
-      minFontSize,
-      Math.min(baseFontSize, maxFontSize)
-    );
-
-    return Math.round(clampedFontSize);
-  }
-
-  /**
-   * 根据文字内容和块宽度调整字体大小
-   * 测量文字宽度，如果超出块宽度则缩小字体
-   * 最小字体不低于12px
-   * @param text 文字内容
-   * @param blockWidth 块宽度
-   * @param initialFontSize 初始字体大小
-   * @param ctx Canvas上下文（用于测量文字宽度）
-   * @returns 调整后的字体大小
-   */
-  public fitTextToWidth(
-    text: string,
-    blockWidth: number,
-    initialFontSize: number,
-    ctx: CanvasRenderingContext2D
-  ): number {
-    const minFontSize = 12;
-    const padding = 4; // 内边距
-
-    // 处理异常输入
-    if (!text || text.length === 0) {
-      return initialFontSize;
-    }
-    if (blockWidth <= 0) {
-      return minFontSize;
-    }
-    if (initialFontSize <= minFontSize) {
-      return minFontSize;
-    }
-
-    // 可用宽度（减去两侧内边距）
-    const availableWidth = blockWidth - padding * 2;
-
-    // 如果可用宽度太小，返回最小字体
-    if (availableWidth <= 0) {
-      return minFontSize;
-    }
-
-    let fontSize = initialFontSize;
-
-    // 保存当前字体设置
-    const originalFont = ctx.font;
-
-    // 逐步缩小字体直到文字适合宽度或达到最小字体
-    while (fontSize > minFontSize) {
-      ctx.font = `${fontSize}px sans-serif`;
-      const textWidth = ctx.measureText(text).width;
-
-      if (textWidth <= availableWidth) {
-        break;
-      }
-
-      // 缩小字体（每次减少1px）
-      fontSize -= 1;
-    }
-
-    // 恢复原始字体设置
-    ctx.font = originalFont;
-
-    // 确保不低于最小字体
-    return Math.max(fontSize, minFontSize);
-  }
-
   // 绘制窗口吸附预览
   private drawSnapPreview(): void {
     const candidate = this.getActiveSelectionCandidate();
@@ -3115,13 +2320,8 @@ export class ScreenshotManager {
   }
 
   // 截图并处理标注
-  async processScreenshot(
-    action: 'copy' | 'save',
-    includeTranslation = false
-  ): Promise<void> {
-    const canvas = this.composeSelection(
-      includeTranslation ? 'translation' : 'image'
-    );
+  async processScreenshot(action: 'copy' | 'save'): Promise<void> {
+    const canvas = this.composeSelection('image');
     await invoke(
       action === 'copy' ? 'copy_to_clipboard' : 'save_screenshot_to_file',
       {
@@ -3134,24 +2334,13 @@ export class ScreenshotManager {
     if (!this.selectionRect || !this.backgroundImage) {
       throw new Error(i18n.global.t('screenshotTool.loading'));
     }
-    const overlay = this.translationOverlay;
-    if (
-      output === 'translation' &&
-      (!overlay.isVisible ||
-        overlay.isLoading ||
-        !overlay.blocks.length ||
-        overlay.errorMessage)
-    ) {
-      throw new Error(i18n.global.t('screenshotTool.ocrTranslationFailed'));
-    }
     return composeScreenshot(
       this.backgroundImage,
       this.selectionRect,
       window.devicePixelRatio || 1,
       this.annotations,
       this.selectionCornerRadius,
-      output,
-      (ctx) => this.drawTranslationOverlay(ctx)
+      output
     );
   }
 
@@ -3537,7 +2726,7 @@ export class ScreenshotManager {
       // Preserve the full transcript if only some of its lines have reliable boxes.
       const paragraphs = reflowOcrBlocks(
         positioned.length === result.blocks.length ? positioned : []
-      ).map((paragraph) => this.toDisplayParagraph(paragraph, dpr));
+      );
       if (paragraphs.length) {
         overlay.paragraphBlocks = paragraphs;
       } else if (result.full_text.trim()) {
@@ -3591,11 +2780,6 @@ export class ScreenshotManager {
       overlay.partialFailureCount = paragraphs.filter(
         (p) => p.translationStatus === 'failed'
       ).length;
-      if (overlay.paragraphBlocks) {
-        overlay.blocks = overlay.paragraphBlocks
-          .filter((p) => p.translationStatus !== 'pending')
-          .map((p) => this.toLegacyOverlayBlock(p));
-      }
       overlay.readingText = paragraphs
         .filter((p) => p.translationStatus !== 'pending')
         .map((p) => p.translatedText ?? p.text)
@@ -3683,45 +2867,11 @@ export class ScreenshotManager {
     };
   }
 
-  private toDisplayParagraph(
-    paragraph: ParagraphBlock,
-    dpr: number
-  ): ParagraphBlock {
-    return {
-      ...paragraph,
-      blocks: paragraph.blocks.map((block) => this.toDisplayBlock(block, dpr)),
-      bbox: {
-        x: paragraph.bbox.x / dpr,
-        y: paragraph.bbox.y / dpr,
-        width: paragraph.bbox.width / dpr,
-        height: paragraph.bbox.height / dpr
-      },
-      fontSize: paragraph.fontSize ? paragraph.fontSize / dpr : undefined,
-      lineHeight: paragraph.lineHeight ? paragraph.lineHeight / dpr : undefined
-    };
-  }
-
-  private toLegacyOverlayBlock(paragraph: ParagraphBlock): OcrTextBlock {
-    return {
-      text: paragraph.text,
-      x: paragraph.bbox.x,
-      y: paragraph.bbox.y,
-      width: paragraph.bbox.width,
-      height: paragraph.bbox.height,
-      fontSize: paragraph.fontSize || 16,
-      lineHeight: paragraph.lineHeight || (paragraph.fontSize || 16) * 1.4,
-      angle: paragraph.angle || 0,
-      translatedText: paragraph.translatedText || paragraph.text,
-      isCodeBlock: paragraph.isCodeBlock
-    };
-  }
-
   clearTranslationOverlay(): void {
     this.translationController?.abort();
     this.translationController = undefined;
     this.translationBounds = undefined;
     this.translationOverlay = {
-      blocks: [],
       isVisible: false,
       isLoading: false,
       sourceLanguage: 'auto',
@@ -3803,9 +2953,6 @@ export class ScreenshotManager {
     this.translationBounds = undefined;
     clearTimeout(this.copiedTimer);
 
-    // 清理 Canvas 池
-    this.canvasPool.clear();
-
     // 清理节流定时器
     if (this.throttleTimer) {
       cancelAnimationFrame(this.throttleTimer);
@@ -3856,7 +3003,6 @@ export class ScreenshotManager {
     this.allWindows = [];
 
     // 清理翻译覆盖层
-    this.translationOverlay.blocks = [];
     this.translationOverlay.sourceBlocks = undefined;
     this.translationOverlay.paragraphBlocks = [];
     this.translationOverlay.unpositionedParagraphs = undefined;

@@ -91,29 +91,18 @@
         <button
           class="action-btn"
           :disabled="busy"
-          :title="t('screenshot.saveOriginal') + ' (' + modifier + '+S)'"
-          @click="emit('save', false)"
+          :title="t('screenshot.saveShortcut', { shortcut: modifier + '+S' })"
+          @click="emit('save')"
         >
           <Download width="18" height="18" />
         </button>
         <button
           class="action-btn"
           :disabled="busy"
-          :title="t('screenshot.copyOriginal') + ' (Enter)'"
-          @click="emit('confirm', false)"
+          :title="t('screenshot.copyShortcut')"
+          @click="emit('confirm')"
         >
-          <Copy width="18" height="18" />
-        </button>
-        <button
-          class="action-btn"
-          aria-haspopup="menu"
-          :aria-expanded="menu"
-          :disabled="busy"
-          :title="t('screenshot.output')"
-          @click="openMenu($event)"
-          @keydown.down.prevent="openMenu($event)"
-        >
-          <ChevronDown width="15" height="15" />
+          <Check width="18" height="18" />
         </button>
         <button
           class="action-btn"
@@ -124,37 +113,6 @@
         </button>
       </div>
     </div>
-    <ContextMenuSurface
-      v-if="menu"
-      ref="menuSurface"
-      :style="menuPosition"
-      @keydown="onMenuKey"
-      @focusout="onMenuFocusOut"
-    >
-      <ContextMenuItem @click="output('copy', false)">
-        <Copy />
-        <span>{{ t('screenshot.copyOriginal') }}</span>
-      </ContextMenuItem>
-      <ContextMenuItem @click="output('save', false)">
-        <Download />
-        <span>{{ t('screenshot.saveOriginal') }}</span>
-      </ContextMenuItem>
-      <ContextMenuItem
-        :disabled="!canExportTranslation"
-        @click="output('copy', true)"
-      >
-        <Copy />
-        <span>{{ t('screenshot.copyTranslation') }}</span>
-      </ContextMenuItem>
-      <ContextMenuItem
-        :disabled="!canExportTranslation"
-        @click="output('save', true)"
-      >
-        <Download />
-        <span>{{ t('screenshot.saveTranslation') }}</span>
-      </ContextMenuItem>
-    </ContextMenuSurface>
-
     <!-- 第二个面板：样式设置区域 -->
     <div v-if="showStyleSettings" class="toolbar-panel second-panel">
       <div class="style-section">
@@ -360,7 +318,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue';
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { ToolType } from '../core/types';
 import MoveOne from '~icons/lucide/mouse-pointer-2';
 import RectangleOne from '~icons/lucide/rectangle-horizontal';
@@ -374,10 +332,7 @@ import Return from '~icons/lucide/undo-2';
 import GoOn from '~icons/lucide/redo-2';
 import DeleteFour from '~icons/lucide/trash-2';
 import Download from '~icons/lucide/download';
-import Copy from '~icons/lucide/copy';
-import ChevronDown from '~icons/lucide/chevron-down';
-import ContextMenuSurface from '@/components/UI/ContextMenuSurface.vue';
-import ContextMenuItem from '@/components/UI/ContextMenuItem.vue';
+import Check from '~icons/lucide/check';
 import { captureMessages } from './messages';
 import type { ScreenshotTranslationTarget } from '../../../utils/translationLanguages';
 import Close from '~icons/lucide/x';
@@ -406,7 +361,6 @@ interface Props {
   currentTool: ToolType;
   busy: boolean;
   currentMosaicMode: 'solid' | 'pixelate';
-  canExportTranslation: boolean;
   translationLoading: boolean;
   targetPreference: ScreenshotTranslationTarget;
   currentColor: string;
@@ -436,7 +390,7 @@ interface Emits {
   (e: 'undo'): void;
   (e: 'redo'): void;
   (e: 'delete'): void;
-  (e: 'save' | 'confirm', translated: boolean): void;
+  (e: 'save' | 'confirm'): void;
   (e: 'mosaic-mode-change', mode: 'pixelate' | 'solid'): void;
   (e: 'target-change', target: ScreenshotTranslationTarget): void;
   (e: 'translate'): void;
@@ -649,98 +603,9 @@ const getToolbarSize = () => {
   };
 };
 
-const menu = ref(false);
-const menuSurface = ref<InstanceType<typeof ContextMenuSurface>>();
-const menuPosition = ref({ left: '0px', top: '0px' });
-let trigger: HTMLElement | null = null;
 let observer: ResizeObserver | undefined;
 
-function closeMenu(restoreFocus = false) {
-  if (!menu.value) return false;
-  menu.value = false;
-  if (restoreFocus) trigger?.focus({ preventScroll: true });
-  return true;
-}
-async function openMenu(event: Event) {
-  if (menu.value) {
-    closeMenu(true);
-    return;
-  }
-  trigger = event.currentTarget as HTMLElement;
-  menu.value = true;
-  await nextTick();
-  const element = menuSurface.value?.element;
-  if (!element || !trigger) return;
-  const anchor = trigger.getBoundingClientRect();
-  const item = element.getBoundingClientRect();
-  const top =
-    anchor.bottom + item.height + 6 < window.innerHeight
-      ? anchor.bottom + 4
-      : anchor.top - item.height - 4;
-  menuPosition.value = {
-    left:
-      Math.max(6, Math.min(anchor.left, window.innerWidth - item.width - 6)) +
-      'px',
-    top: Math.max(6, Math.min(top, window.innerHeight - item.height - 6)) + 'px'
-  };
-  (
-    element.querySelector<HTMLElement>('.is-active') ||
-    element.querySelector<HTMLElement>('button:enabled')
-  )?.focus({ preventScroll: true });
-}
-function output(action: 'copy' | 'save', translated: boolean) {
-  closeMenu(true);
-  emit(action === 'copy' ? 'confirm' : 'save', translated);
-}
-function onOutsidePointer(event: PointerEvent) {
-  const target = event.target as Node;
-  if (
-    !trigger?.contains(target) &&
-    !menuSurface.value?.element?.contains(target)
-  )
-    closeMenu();
-}
-function onMenuFocusOut(event: FocusEvent) {
-  const next = event.relatedTarget as Node | null;
-  if (
-    next &&
-    !menuSurface.value?.element?.contains(next) &&
-    !trigger?.contains(next)
-  )
-    closeMenu();
-}
-function onMenuKey(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    event.stopPropagation();
-    closeMenu(true);
-    return;
-  }
-  const items = Array.from(
-    menuSurface.value?.element?.querySelectorAll<HTMLButtonElement>(
-      'button:enabled'
-    ) || []
-  );
-  const index = items.indexOf(document.activeElement as HTMLButtonElement);
-  if (
-    !items.length ||
-    !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
-  )
-    return;
-  event.preventDefault();
-  const nextIndex =
-    event.key === 'Home'
-      ? 0
-      : event.key === 'End'
-        ? items.length - 1
-        : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) %
-          items.length;
-  items[nextIndex].focus();
-}
-const closeOnResize = () => closeMenu();
 onMounted(() => {
-  document.addEventListener('pointerdown', onOutsidePointer, true);
-  window.addEventListener('resize', closeOnResize);
   observer = new ResizeObserver(() =>
     window.dispatchEvent(
       new CustomEvent('screenshot-toolbar-resize', { detail: getToolbarSize() })
@@ -749,11 +614,9 @@ onMounted(() => {
   if (toolbarContainerRef.value) observer.observe(toolbarContainerRef.value);
 });
 onBeforeUnmount(() => {
-  document.removeEventListener('pointerdown', onOutsidePointer, true);
-  window.removeEventListener('resize', closeOnResize);
   observer?.disconnect();
 });
-defineExpose({ getToolbarSize, closeMenu });
+defineExpose({ getToolbarSize });
 </script>
 
 <style scoped lang="scss">
@@ -790,10 +653,6 @@ defineExpose({ getToolbarSize, closeMenu });
 
       width: fit-content;
     }
-  }
-
-  :deep(.context-menu-surface) {
-    z-index: 2;
   }
 
   select {

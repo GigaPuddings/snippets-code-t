@@ -9,6 +9,12 @@
       aria-hidden="true"
     ></div>
     <div
+      v-if="translation?.isLoading && state.selectionRect"
+      class="translation-sheen"
+      :style="selectionStyle"
+      aria-hidden="true"
+    ></div>
+    <div
       v-if="translation?.isVisible && sourceLines.length && state.selectionRect"
       ref="sourceTextRef"
       class="source-text-layer"
@@ -50,11 +56,6 @@
       :current-selection-corner-radius="state.selectionCornerRadius"
       :busy="!!pendingAction"
       :current-mosaic-mode="state.mosaicMode"
-      :can-export-translation="
-        !!translation?.blocks.length &&
-        !translation?.isLoading &&
-        !translation?.errorMessage
-      "
       :translation-loading="!!translation?.isLoading"
       :target-preference="state.targetPreference"
       :can-undo="state.canUndo"
@@ -136,12 +137,8 @@
           <div tabindex="0" class="reading-text">{{ unpositionedSource }}</div>
         </details>
       </section>
-      <p
-        v-if="pendingAction || actionError"
-        class="capture-feedback"
-        role="status"
-      >
-        {{ actionError || m('screenshot.working', { action: pendingAction }) }}
+      <p v-if="actionStatus" class="capture-feedback" role="status">
+        {{ actionStatus }}
       </p>
     </ToolbarSection>
     <div
@@ -261,8 +258,15 @@ const isTextInputVisible = ref(false);
 const textInput = ref('');
 const textInputPosition = ref({ x: 0, y: 0 });
 const textInputFontSize = ref(16);
-const pendingAction = ref('');
+type CaptureAction = 'copy' | 'save' | 'pin' | 'ocr';
+const pendingAction = ref<CaptureAction | null>(null);
 const actionError = ref('');
+const actionStatus = computed(() => {
+  if (actionError.value) return actionError.value;
+  const action = pendingAction.value;
+  if (!action || action === 'copy') return '';
+  return m('screenshot.working', { action: m('screenshot.' + action) });
+});
 const translation = shallowRef<TranslationOverlay>();
 const sourceTextRef = ref<HTMLElement>();
 const translatedTextRef = ref<HTMLElement>();
@@ -532,10 +536,7 @@ const handleDelete = () => {
   screenshotManager?.deleteSelectedAnnotation();
 };
 
-const runOutput = async (
-  action: 'copy' | 'save' | 'pin' | 'ocr',
-  translated = false
-) => {
+const runOutput = async (action: CaptureAction) => {
   const manager = screenshotManager;
   if (
     !manager ||
@@ -545,13 +546,13 @@ const runOutput = async (
   )
     return;
   const label = m('screenshot.' + action);
-  pendingAction.value = label;
+  pendingAction.value = action;
   actionError.value = '';
   clearTimeout(blurTimer);
   try {
     if (action === 'pin') await manager.createPinWindow();
     else if (action === 'ocr') await manager.createOcrPinWindow();
-    else await manager.processScreenshot(action, translated);
+    else await manager.processScreenshot(action);
     await closeWindow();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -564,12 +565,12 @@ const runOutput = async (
         error: message
       });
   } finally {
-    pendingAction.value = '';
+    pendingAction.value = null;
   }
 };
 
-const handleSave = (translated = false) => runOutput('save', translated);
-const handleConfirm = (translated = false) => runOutput('copy', translated);
+const handleSave = () => runOutput('save');
+const handleConfirm = () => runOutput('copy');
 
 const startTextInput = (
   position: { x: number; y: number },
@@ -717,9 +718,8 @@ const handleKeydown = (event: KeyboardEvent) => {
     return;
   }
   if (event.key === 'Escape') {
-    if (toolbarRef.value?.closeMenu(true)) event.preventDefault();
-    else if (pendingAction.value) return;
-    else if (translation.value?.isVisible)
+    if (pendingAction.value) return;
+    if (translation.value?.isVisible)
       screenshotManager?.clearTranslationOverlay();
     else void closeWindow();
     return;
@@ -748,7 +748,7 @@ const handleKeydown = (event: KeyboardEvent) => {
   }
   if (
     target?.closest(
-      'input, select, textarea, summary, [contenteditable="true"], [role="menu"], .reading-text, .source-text-layer'
+      'input, select, textarea, summary, [contenteditable="true"], .reading-text, .source-text-layer'
     )
   )
     return;
@@ -949,13 +949,52 @@ onUnmounted(() => {
 
 .framing-mask {
   @apply absolute z-[3] pointer-events-none border border-dashed border-white/90;
+
   box-shadow:
     0 0 0 100vmax rgb(0 0 0 / 50%),
     inset 0 0 0 1px rgb(0 0 0 / 60%);
 }
 
+.translation-sheen {
+  @apply pointer-events-none absolute z-[3] overflow-hidden;
+
+  contain: paint;
+
+  &::before {
+    @apply absolute inset-0;
+
+    content: '';
+    background: linear-gradient(
+      164deg,
+      transparent 32%,
+      color-mix(in srgb, var(--el-color-primary) 14%, transparent) 44%,
+      rgb(255 255 255 / 36%) 50%,
+      color-mix(in srgb, var(--el-color-primary) 10%, transparent) 55%,
+      transparent 64%
+    );
+    animation: translation-sweep 1.8s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &::before {
+      animation: none;
+    }
+  }
+}
+
+@keyframes translation-sweep {
+  from {
+    transform: translateY(-100%);
+  }
+
+  to {
+    transform: translateY(100%);
+  }
+}
+
 .source-text-layer {
   @apply absolute z-[3] overflow-hidden cursor-text select-text;
+
   contain: layout paint;
 
   span {
@@ -989,22 +1028,27 @@ onUnmounted(() => {
 
 .capture-feedback {
   @apply max-w-[calc(100vw-20px)] rounded-lg border border-panel bg-panel px-3 py-2 text-sm shadow-md;
-  color: var(--panel-text);
+
   width: max-content;
   max-width: min(31rem, calc(100vw - 20px));
+  color: var(--panel-text);
   overflow-wrap: anywhere;
 
   button {
     @apply rounded-md px-2 py-1 text-xs hover:bg-panel-hover-bg focus-visible:outline;
   }
+
   .reading-text {
     @apply mt-1.5 max-h-[24vh] overflow-auto whitespace-pre-wrap select-text;
   }
 }
+
 .marker-badge-input {
   @apply absolute box-border rounded-full border border-white/90 p-0 text-center font-semibold tabular-nums text-white outline-none select-text;
+
+  caret-color: currentcolor;
   background: var(--text-accent-color);
-  caret-color: currentColor;
+
   &:focus-visible {
     outline: 1px solid var(--el-color-primary);
     outline-offset: 1px;
@@ -1024,16 +1068,17 @@ onUnmounted(() => {
 
   &.marker-editor .text-input {
     @apply overflow-y-hidden;
+
     min-width: 4ch;
   }
 
   .text-input {
-    resize: none;
-    @apply block min-w-[136px] p-0 m-0 bg-transparent border-0 outline-none;
-
     color: var(--text-accent-color);
     caret-color: var(--text-accent-color);
+    resize: none;
     box-shadow: none;
+
+    @apply block min-w-[136px] p-0 m-0 bg-transparent border-0 outline-none;
 
     &::placeholder {
       color: rgb(102 112 133 / 72%);

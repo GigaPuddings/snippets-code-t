@@ -473,7 +473,7 @@ screenshot/
 │   ├── DrawingEngine.ts          # 绘图引擎
 │   ├── EventHandler.ts           # 事件处理
 │   ├── CoordinateSystem.ts       # 坐标系统
-│   ├── CanvasPool.ts             # Canvas 池
+│   ├── composeScreenshot.ts      # 裁剪选区并合成标注
 │   ├── ImageCompressor.ts        # 图像压缩
 │   ├── OCRWorkerManager.ts       # OCR 管理器
 │   ├── LazyLoader.ts             # 懒加载
@@ -490,7 +490,6 @@ screenshot/
 
 **设计模式**:
 - **工厂模式**: AnnotationFactory 创建不同类型的标注
-- **对象池模式**: CanvasPool 复用 Canvas 对象
 - **策略模式**: 不同的标注类型实现不同的绘制策略
 
 ### 5. 翻译模块 (Translation Module)
@@ -847,16 +846,6 @@ export const useStore = defineStore('store', {
 ```
 
 ### 5. 图像优化
-
-**Canvas 对象池**:
-
-```typescript
-// src/plugins/screenshot/pages/screenshot/core/CanvasPool.ts
-class CanvasPool {
-  acquire(): HTMLCanvasElement
-  release(canvas: HTMLCanvasElement): void
-}
-```
 
 **图像压缩**:
 
