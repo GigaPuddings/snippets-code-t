@@ -322,12 +322,12 @@ pub fn cleanup_ocr_artifacts(app: &tauri::AppHandle) {
             }
             // Shared temp can contain active requests from an older installation.
             if dir == shared
-                && !entry
+                && entry
                     .metadata()
                     .and_then(|meta| meta.modified())
                     .ok()
                     .and_then(|modified| modified.elapsed().ok())
-                    .is_some_and(|age| age >= Duration::from_secs(3600))
+                    .is_none_or(|age| age < Duration::from_secs(3600))
             {
                 continue;
             }

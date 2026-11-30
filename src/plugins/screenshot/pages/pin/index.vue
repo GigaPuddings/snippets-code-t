@@ -2041,38 +2041,47 @@ onUnmounted(() => {
   .target-choice {
     @apply flex flex-wrap items-center justify-between gap-2 border-b border-ocr px-3 py-1.5 text-ui-caption text-ocr-secondary;
   }
+
   .reader-select {
     @apply cursor-pointer rounded-ui border border-ocr bg-ocr-panel px-1.5 py-1 text-ocr;
   }
+
   .reader-link {
     @apply rounded-ui border-0 bg-transparent px-1 text-primary hover:bg-ui-hover focus-visible:outline;
   }
+
   .reader-alt {
     @apply mb-2 rounded-ui border border-ocr p-2 text-ui-caption text-ocr-secondary;
   }
+
   .reader-alt summary,
   .record-actions summary {
     @apply cursor-pointer;
   }
+
   .reader-alt pre {
     @apply my-2 whitespace-pre-wrap select-text;
   }
+
   .record-actions {
     @apply mb-1 flex items-start justify-between gap-2 text-ui-caption text-ocr-muted;
   }
+
   .record-actions input,
   .reader-controls input {
     accent-color: var(--primary-color);
   }
+
   .pin-context-menu
     :deep(.context-menu-item:not(:disabled):is(:hover, :focus-visible)) {
+    color: var(--workspace-nav-heading);
     background-color: color-mix(
       in srgb,
       var(--workspace-nav-heading) 10%,
       var(--settings-surface)
     );
-    color: var(--workspace-nav-heading);
   }
+
   .pin-context-menu
     :deep(.context-menu-item.is-danger:is(:hover, :focus-visible)) {
     color: var(--el-color-danger);
@@ -2895,10 +2904,11 @@ onUnmounted(() => {
     transform: scale(1);
   }
 }
+
 @media (prefers-reduced-motion: reduce) {
   .pin-container :deep(*) {
-    animation-duration: 0s !important;
     transition-duration: 0s !important;
+    animation-duration: 0s !important;
   }
 }
 </style>

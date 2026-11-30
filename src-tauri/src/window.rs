@@ -2489,7 +2489,8 @@ fn capture_screen_gdi_optimized(monitor: &MonitorInfo) -> Result<Vec<u8>, String
         }
 
         // GDI supplies BGRX with an undefined alpha byte.
-        for pixel in buffer[8..].chunks_exact_mut(4) {
+        let (pixels, _) = buffer[8..].as_chunks_mut::<4>();
+        for pixel in pixels {
             pixel.swap(0, 2);
             pixel[3] = 255;
         }
@@ -3447,11 +3448,7 @@ pub fn get_all_windows() -> Result<Vec<WindowInfo>, String> {
                 let class_name =
                     String::from_utf16_lossy(&class_name_buffer[..class_name_len as usize]);
 
-                if is_system_class(&class_name) {
-                    return false;
-                }
-
-                true
+                !is_system_class(&class_name)
             }
 
             unsafe fn is_fullscreen_window(hwnd: HWND, rect: &RECT) -> bool {
