@@ -1,111 +1,113 @@
 <template>
-  <Teleport to="body">
-    <div
-      v-if="info"
-      ref="host"
-      class="md-table-toolbar fixed z-[70] flex items-start justify-between"
-      :class="{ 'dark-theme': dark }"
-      :style="position"
-      @mousedown="preserveFocus"
-    >
-      <div class="relative flex">
+  <div
+    v-if="position"
+    ref="host"
+    class="md-table-toolbar absolute z-10 flex items-start justify-between"
+    :class="{ 'popup-above': popupAbove }"
+    :style="position"
+    @mousedown="preserveFocus"
+  >
+    <div class="relative flex">
+      <button
+        type="button"
+        :title="t('contextMenu.resizeTable')"
+        :aria-label="t('contextMenu.resizeTable')"
+        @click="
+          grid = !grid;
+          more = false;
+        "
+      >
+        <UiTable2 />
+      </button>
+      <TableGridPicker
+        v-if="grid"
+        :rows="info.rows"
+        :columns="info.columns"
+        @select="resize"
+        @close="grid = false"
+      />
+      <el-dropdown
+        :teleported="false"
+        trigger="click"
+        @command="setAlignmentScope"
+      >
         <button
           type="button"
-          :title="t('contextMenu.resizeTable')"
-          :aria-label="t('contextMenu.resizeTable')"
-          @click="
-            grid = !grid;
-            more = false;
-          "
+          class="md-table-scope"
+          :title="scopeTitle"
+          :aria-label="scopeTitle"
         >
-          <UiTable2 />
+          <component
+            :is="alignmentScope === 'table' ? UiTable : UiColumns3"
+            aria-hidden="true"
+          />
         </button>
-        <TableGridPicker
-          v-if="grid"
-          :rows="info.rows"
-          :columns="info.columns"
-          @select="resize"
-          @close="grid = false"
-        />
-        <el-dropdown trigger="click" @command="setAlignmentScope">
-          <button
-            type="button"
-            class="md-table-scope"
-            :title="scopeTitle"
-            :aria-label="scopeTitle"
-          >
-            <component
-              :is="alignmentScope === 'table' ? UiTable : UiColumns3"
-              aria-hidden="true"
-            />
-          </button>
-          <template #dropdown>
-            <el-dropdown-menu @mousedown.prevent>
-              <el-dropdown-item command="column">
-                {{ t('contextMenu.alignCurrentColumn') }}
-              </el-dropdown-item>
-              <el-dropdown-item command="table">
-                {{ t('contextMenu.alignEntireTable') }}
-              </el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+        <template #dropdown>
+          <el-dropdown-menu @mousedown.prevent>
+            <el-dropdown-item command="column">
+              {{ t('contextMenu.alignCurrentColumn') }}
+            </el-dropdown-item>
+            <el-dropdown-item command="table">
+              {{ t('contextMenu.alignEntireTable') }}
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+      <button
+        v-for="alignment in alignments"
+        :key="alignment.value"
+        type="button"
+        :title="alignmentLabel(alignment.command)"
+        :aria-label="alignmentLabel(alignment.command)"
+        :aria-pressed="selectedAlignment === alignment.value"
+        :class="{ active: selectedAlignment === alignment.value }"
+        @click="
+          run(
+            alignmentScope === 'table'
+              ? alignment.command.replace('align', 'alignTable')
+              : alignment.command
+          )
+        "
+      >
+        <component :is="alignment.icon" />
+      </button>
+    </div>
+    <div class="relative ml-auto flex">
+      <button
+        type="button"
+        :title="t('contextMenu.moreTableActions')"
+        :aria-label="t('contextMenu.moreTableActions')"
+        @click="
+          more = !more;
+          grid = false;
+        "
+      >
+        <UiEllipsisVertical />
+      </button>
+      <button
+        type="button"
+        :title="t('contextMenu.deleteTable')"
+        :aria-label="t('contextMenu.deleteTable')"
+        @click="run('deleteTable')"
+      >
+        <UiTrash2 />
+      </button>
+      <div
+        v-if="more"
+        class="table-actions-menu absolute right-0 top-8 w-52 rounded-md border border-panel bg-panel py-1 shadow-lg"
+      >
         <button
-          v-for="alignment in alignments"
-          :key="alignment.value"
+          v-for="command in commands"
+          :key="command"
           type="button"
-          :title="alignmentLabel(alignment.command)"
-          :aria-label="alignmentLabel(alignment.command)"
-          :aria-pressed="selectedAlignment === alignment.value"
-          :class="{ active: selectedAlignment === alignment.value }"
-          @click="
-            run(
-              alignmentScope === 'table'
-                ? alignment.command.replace('align', 'alignTable')
-                : alignment.command
-            )
-          "
+          class="menu-action"
+          @click="run(command)"
         >
-          <component :is="alignment.icon" />
+          {{ t(`contextMenu.${command}`) }}
         </button>
-      </div>
-      <div class="relative ml-auto flex">
-        <button
-          type="button"
-          :title="t('contextMenu.moreTableActions')"
-          :aria-label="t('contextMenu.moreTableActions')"
-          @click="
-            more = !more;
-            grid = false;
-          "
-        >
-          <UiEllipsisVertical />
-        </button>
-        <button
-          type="button"
-          :title="t('contextMenu.deleteTable')"
-          :aria-label="t('contextMenu.deleteTable')"
-          @click="run('deleteTable')"
-        >
-          <UiTrash2 />
-        </button>
-        <div
-          v-if="more"
-          class="absolute right-0 top-8 w-52 rounded-md border border-panel bg-panel py-1 shadow-lg"
-        >
-          <button
-            v-for="command in commands"
-            :key="command"
-            type="button"
-            class="menu-action"
-            @click="run(command)"
-          >
-            {{ t(`contextMenu.${command}`) }}
-          </button>
-        </div>
       </div>
     </div>
-  </Teleport>
+  </div>
 </template>
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
@@ -126,9 +128,8 @@ const props = defineProps<{
     columns: number;
     alignment: string;
     tableAlignment: string | null;
-  } | null;
+  };
   view?: EditorView;
-  dark?: boolean;
 }>();
 const emit = defineEmits<{
   command: [command: string];
@@ -167,12 +168,8 @@ function alignmentLabel(command: string) {
     alignment: t(`contextMenu.${command}`)
   });
 }
-const position = ref({
-  left: '0px',
-  top: '0px',
-  width: '0px',
-  visibility: 'hidden' as 'visible' | 'hidden'
-});
+const position = ref<{ left: string; top: string; width: string } | null>(null);
+const popupAbove = ref(false);
 const alignments = [
   { value: 'left', command: 'alignLeft', icon: markRaw(UiAlignLeft) },
   { value: 'center', command: 'alignCenter', icon: markRaw(UiAlignCenter) },
@@ -198,28 +195,49 @@ function preserveFocus(event: MouseEvent) {
   if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
 }
 function updatePosition() {
-  const table = Array.from(
-    props.view?.dom.querySelectorAll<HTMLElement>('.md-preview-table') || []
-  )
-    .find((table) => Number(table.dataset.sourceFrom) === props.info?.from)
-    ?.querySelector('table');
-  const rect = table?.getBoundingClientRect();
-  const editor = props.view?.scrollDOM.getBoundingClientRect();
-  if (
-    !rect ||
-    !editor ||
-    rect.bottom < editor.top ||
-    rect.top > editor.bottom
-  ) {
-    position.value.visibility = 'hidden';
+  const view = props.view;
+  if (!view?.dom.isConnected) {
+    position.value = null;
     return;
   }
-  const width = Math.min(rect.width, innerWidth - 16);
+  const table = view.contentDOM.querySelector<HTMLTableElement>(
+    `.md-preview-table[data-source-from="${props.info.from}"] > table`
+  );
+  if (!table) {
+    position.value = null;
+    return;
+  }
+  const rect = table.getBoundingClientRect();
+  const scroller = view.scrollDOM;
+  const scrollRect = scroller.getBoundingClientRect();
+  const viewportTop = scrollRect.top + scroller.clientTop;
+  const viewportBottom = viewportTop + scroller.clientHeight;
+  const viewportLeft = scrollRect.left + scroller.clientLeft;
+  const right = viewportLeft + scroller.clientWidth;
+  // Allow an anchor at the start of the document. Its position still moves
+  // with the table when that document edge scrolls out of view.
+  const top =
+    Math.max(rect.top + scroller.scrollTop - 30, viewportTop) -
+    scroller.scrollTop;
+  if (
+    top < viewportTop - 0.5 ||
+    rect.top >= viewportBottom ||
+    rect.right <= viewportLeft ||
+    rect.left >= right ||
+    !rect.width
+  ) {
+    position.value = null;
+    return;
+  }
+  const editor = view.dom.getBoundingClientRect();
+  const width = Math.min(rect.width, scroller.clientWidth);
+  const left = Math.max(viewportLeft, Math.min(rect.left, right - width));
+  const spaceBelow = viewportBottom - top - 32;
+  popupAbove.value = spaceBelow < 230 && top - viewportTop > spaceBelow;
   position.value = {
-    left: `${Math.max(8, Math.min(rect.left, innerWidth - width - 8))}px`,
-    top: `${Math.max(editor.top + 2, rect.top - 30)}px`,
-    width: `${width}px`,
-    visibility: 'visible'
+    left: `${left - editor.left}px`,
+    top: `${top - editor.top}px`,
+    width: `${width}px`
   };
 }
 function outside(event: MouseEvent) {
@@ -227,27 +245,49 @@ function outside(event: MouseEvent) {
     grid.value = more.value = false;
 }
 watch(
-  [() => props.info, () => props.view],
+  () => props.info,
   () => {
     grid.value = more.value = false;
-    nextTick(updatePosition);
+    updatePosition();
+  },
+  { flush: 'post' }
+);
+watch(
+  () => props.view,
+  (view, _, cleanup) => {
+    updatePosition();
+    if (!view) return;
+    const observer = new ResizeObserver(updatePosition);
+    observer.observe(view.dom);
+    observer.observe(view.contentDOM);
+    view.dom.addEventListener('scroll', updatePosition, true);
+    cleanup(() => {
+      observer.disconnect();
+      view.dom.removeEventListener('scroll', updatePosition, true);
+    });
   },
   { immediate: true, flush: 'post' }
 );
-onMounted(() => {
-  window.addEventListener('resize', updatePosition);
-  window.addEventListener('scroll', updatePosition, true);
-  document.addEventListener('mousedown', outside);
+watch(position, (current) => {
+  if (!current) grid.value = more.value = false;
 });
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', updatePosition);
-  window.removeEventListener('scroll', updatePosition, true);
-  document.removeEventListener('mousedown', outside);
-});
+onMounted(() => document.addEventListener('mousedown', outside));
+onBeforeUnmount(() => document.removeEventListener('mousedown', outside));
 </script>
 <style scoped lang="scss">
 .md-table-toolbar {
   color: var(--editor-text);
+
+  &.popup-above {
+    .table-actions-menu,
+    :deep(.table-grid-picker) {
+      @apply bottom-8 top-auto;
+    }
+
+    :deep(.table-grid-picker::before) {
+      @apply -bottom-1 top-auto rotate-[225deg];
+    }
+  }
 
   button:not(.menu-action) {
     @apply flex h-7 w-7 items-center justify-center rounded-sm border border-transparent bg-panel transition-colors;

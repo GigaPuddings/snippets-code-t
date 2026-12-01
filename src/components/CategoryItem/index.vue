@@ -62,6 +62,7 @@
 
     <div
       v-if="expanded"
+      ref="contentRows"
       class="ml-5 flex min-h-6 flex-col gap-ui-row-gap pl-1"
       role="group"
       :aria-label="category.name"
@@ -164,6 +165,7 @@ const { t } = useI18n();
 const props = defineProps<{
   category: CategoryType;
   revealActiveContent?: boolean;
+  revealRequest?: { path: string };
   folderDropTarget?: boolean;
   contentBusy?: boolean;
 }>();
@@ -178,6 +180,7 @@ const dragDepth = ref(0);
 const isDropTarget = ref(false);
 const isInvalidDropTarget = ref(false);
 const expanded = defineModel<boolean>('expanded', { required: true });
+const contentRows = ref<HTMLElement | null>(null);
 const loadingContents = ref(false);
 const folderContents = ref<ContentType[]>([]);
 let loadVersion = 0;
@@ -223,6 +226,7 @@ const emit = defineEmits<{
     position?: FragmentDropPosition
   ): void;
   (e: 'select-category', category: CategoryType): void;
+  (e: 'reveal-content', row: HTMLElement): void;
   (
     e: 'create-content',
     type: 'note' | 'code',
@@ -303,13 +307,36 @@ const handleClick = () => {
 };
 
 watch(
-  [isActive, () => props.revealActiveContent],
-  ([active, reveal]) => {
-    if ((active || reveal) && !expanded.value) {
+  [
+    isActive,
+    () => props.revealActiveContent,
+    () => route.params.id,
+    () => props.revealRequest
+  ],
+  ([active, reveal], previous) => {
+    if ((reveal || (active && !previous?.[0])) && !expanded.value) {
       expanded.value = true;
     }
   },
   { immediate: true }
+);
+
+watch(
+  [
+    contentRows,
+    folderContents,
+    () => route.params.id,
+    () => props.revealActiveContent,
+    () => props.revealRequest
+  ],
+  () => {
+    if (!props.revealActiveContent) return;
+    const row = contentRows.value?.querySelector<HTMLElement>(
+      '[aria-current="page"]'
+    );
+    if (row) emit('reveal-content', row);
+  },
+  { flush: 'post' }
 );
 
 const isFragmentDrag = (event: DragEvent): boolean => {

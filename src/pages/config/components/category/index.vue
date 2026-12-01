@@ -102,6 +102,7 @@
                   @set-expanded="setFolderExpanded"
                   @swap-folders="swapFolders"
                   :active-category-id="selectedContentCategoryId"
+                  :reveal-request="activeContentReveal"
                   @move-content="handleMoveContent"
                   @select-category="selectFolder"
                   @create-content="
@@ -259,7 +260,21 @@ watch(
   { immediate: true }
 );
 const { t } = useI18n();
-const { open: openConfigQuickSearch } = useConfigQuickSearch();
+const { open: openConfigQuickSearch, contentRevealRequest } =
+  useConfigQuickSearch();
+const activeContentReveal = computed(() =>
+  contentRevealRequest.value?.path === route.path
+    ? contentRevealRequest.value
+    : undefined
+);
+watch(
+  contentRevealRequest,
+  (request) => {
+    if (request?.path !== route.path) return;
+    sidebarMode.value = route.params.cid === '0' ? 'uncategorized' : 'folders';
+  },
+  { immediate: true }
+);
 const canQuickSearch = computed(
   () => getConfigTabLabelKey(route.path) === 'nav.workspace'
 );

@@ -30,6 +30,7 @@ import { RecycleScroller } from 'vue-virtual-scroller';
 import 'vue-virtual-scroller/dist/vue-virtual-scroller.css';
 import ContentItem from '@/components/ContentItem/index.vue';
 import { useRoute } from 'vue-router';
+import { useConfigQuickSearch } from '@/composables/useConfigQuickSearch';
 import {
   refreshRecycleScroller,
   type RecycleScrollerInstance
@@ -59,6 +60,7 @@ const props = defineProps<ContentListViewProps>();
 const emit = defineEmits<ContentListViewEmits>();
 
 const route = useRoute();
+const { contentRevealRequest } = useConfigQuickSearch();
 const scrollerRef = ref<RecycleScrollerInstance | null>(null);
 // Rows include the 32px body and a 2px gap.
 const ITEM_SIZE = 34;
@@ -100,10 +102,12 @@ function getScrollerElement(): HTMLElement | null {
   return scroller?.$el ?? null;
 }
 
-function scrollActiveContentIntoView(index: number): void {
+function scrollActiveContentIntoView(): void {
   refreshRecycleScroller(scrollerRef.value);
 
   requestAnimationFrame(() => {
+    const index = activeContentIndex.value;
+    if (index < 0) return;
     const scroller = scrollerRef.value;
     const container = getScrollerElement();
 
@@ -130,14 +134,20 @@ function scrollActiveContentIntoView(index: number): void {
 }
 
 watch(
-  [() => props.contents, activeContentId],
+  [
+    () => props.contents,
+    activeContentId,
+    () =>
+      contentRevealRequest.value?.path === route.path
+        ? contentRevealRequest.value
+        : undefined
+  ],
   async (): Promise<void> => {
     await nextTick();
     refreshRecycleScroller(scrollerRef.value);
 
-    const index = activeContentIndex.value;
-    if (index >= 0) {
-      scrollActiveContentIntoView(index);
+    if (activeContentIndex.value >= 0) {
+      scrollActiveContentIntoView();
     }
   },
   { immediate: true, flush: 'post' }

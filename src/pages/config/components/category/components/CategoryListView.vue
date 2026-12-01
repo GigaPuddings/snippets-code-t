@@ -10,14 +10,18 @@
     @dragend="clearDrag"
   >
     <CategoryItem
-      v-for="item in categories"
+      v-for="(item, index) in categories"
       :key="item.id"
       :category="item"
       :content-busy="contentBusy"
       :expanded="expandedIds.has(String(item.id))"
       :folder-drop-target="targetId === String(item.id)"
       @update:expanded="$emit('set-expanded', String(item.id), $event)"
-      :reveal-active-content="String(item.id) === String(activeCategoryId)"
+      :reveal-active-content="
+        Boolean(route.params.id) && index === activeCategoryIndex
+      "
+      :reveal-request="revealRequest"
+      @reveal-content="revealRow"
       @move-content="
         (content, categoryId, position) =>
           $emit('move-content', content, categoryId, position)
@@ -45,6 +49,7 @@ interface CategoryListViewProps {
   /** 分类列表 */
   categories: CategoryType[];
   activeCategoryId?: string | number;
+  revealRequest?: { path: string };
   expandedIds: Set<string>;
   savingOrder: boolean;
   contentBusy?: boolean;
@@ -120,10 +125,9 @@ function dropFolder(event: DragEvent): void {
 }
 
 const activeCategoryIndex = computed(() => {
-  const cid =
-    route.params.cid && route.params.cid !== '0'
-      ? route.params.cid
-      : props.activeCategoryId;
+  const cid = route.params.id
+    ? (props.activeCategoryId ?? route.params.cid)
+    : route.params.cid;
   const normalizedCid = Array.isArray(cid) ? cid[0] : cid;
   if (
     normalizedCid === undefined ||
@@ -136,42 +140,27 @@ const activeCategoryIndex = computed(() => {
   );
 });
 
+function revealRow(row: HTMLElement): void {
+  const list = listRef.value;
+  const scroller = list?.closest<HTMLElement>('.category-page__browse');
+  if (!scroller?.clientHeight || !list?.contains(row)) return;
+  const viewportTop = scroller.getBoundingClientRect().top + scroller.clientTop;
+  const viewportBottom = viewportTop + scroller.clientHeight;
+  const item = row.getBoundingClientRect();
+  if (item.top < viewportTop) scroller.scrollTop += item.top - viewportTop;
+  else if (item.bottom > viewportBottom)
+    scroller.scrollTop += item.bottom - viewportBottom;
+}
+
 watch(
-  activeCategoryIndex,
-  async (index) => {
-    const resolvedIndex = Number(index);
-    if (!Number.isFinite(resolvedIndex) || resolvedIndex < 0) {
-      return;
-    }
-
-    await nextTick();
-
-    const container = listRef.value;
-    const activeEl = container?.children[resolvedIndex]?.querySelector(
-      '.category-item-title .link'
-    ) as HTMLElement | null;
-    if (!container) {
-      return;
-    }
-
-    if (activeEl) {
-      const scrollContainer =
-        container.closest('.category-page__browse') ??
-        container.parentElement ??
-        container;
-      const containerRect = scrollContainer.getBoundingClientRect();
-      const itemRect = activeEl.getBoundingClientRect();
-      const visible =
-        itemRect.top >= containerRect.top &&
-        itemRect.bottom <= containerRect.bottom;
-      if (visible) {
-        return;
-      }
-      activeEl.scrollIntoView({ block: 'center' });
-      return;
-    }
+  [activeCategoryIndex, () => route.params.id, listRef],
+  ([index, contentId, list]) => {
+    if (contentId || index < 0) return;
+    const row =
+      list?.children[index]?.querySelector<HTMLElement>('[data-folder-id]');
+    if (row) revealRow(row);
   },
-  { immediate: true }
+  { immediate: true, flush: 'post' }
 );
 </script>
 

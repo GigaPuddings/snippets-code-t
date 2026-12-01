@@ -7,11 +7,23 @@
     <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div
         v-show="viewMode !== 'reading'"
-        ref="host"
-        class="md-editing min-h-0 flex-1 overflow-hidden"
+        class="md-editing relative isolate min-h-0 flex-1 overflow-hidden"
         :class="{ 'md-source': viewMode === 'source' }"
-        @contextmenu="openContextMenu"
-      ></div>
+      >
+        <div ref="host" class="h-full" @contextmenu="openContextMenu"></div>
+        <TableToolbar
+          v-if="
+            viewMode === 'preview' &&
+            !disabled &&
+            !showSearch &&
+            tableToolbarInfo
+          "
+          :info="tableToolbarInfo"
+          :view="view"
+          @command="tableCommand"
+          @resize="resizeActiveTable"
+        />
+      </div>
       <MarkdownPreview
         v-if="viewMode === 'reading'"
         :key="currentFragmentId"
@@ -27,13 +39,6 @@
         @wikilink-click="openLink"
         @scroll.passive="emitScroll"
         @contextmenu="openReadingImageMenu"
-      />
-      <TableToolbar
-        :info="viewMode === 'preview' && !disabled ? tableToolbarInfo : null"
-        :view="view"
-        :dark="dark"
-        @command="tableCommand"
-        @resize="resizeActiveTable"
       />
       <SearchPanel
         :key="`search-${currentFragmentId}`"
