@@ -1,67 +1,142 @@
 <template>
-  <main data-tauri-drag-region class="titlebar" :class="{ 'titlebar--config': isConfigRoute }">
-    <nav v-if="isConfigRoute" class="flex h-full shrink-0 items-center gap-1 px-2"
-      :aria-label="t('titlebar.navigation')" data-tauri-drag-region>
-      <button v-if="showSidebarToggle" type="button" class="ui-icon-button text-content" :title="sidebarCollapsed
-        ? t('titlebar.showSidebar')
-        : t('titlebar.hideSidebar')
-        " :aria-label="sidebarCollapsed
-          ? t('titlebar.showSidebar')
-          : t('titlebar.hideSidebar')
-          " :aria-expanded="!sidebarCollapsed" @click="toggleSidebar">
+  <main
+    data-tauri-drag-region
+    class="titlebar"
+    :class="{ 'titlebar--config': isConfigRoute }"
+  >
+    <nav
+      v-if="isConfigRoute"
+      class="flex h-full shrink-0 items-center gap-1 px-2"
+      :aria-label="t('titlebar.navigation')"
+      data-tauri-drag-region
+    >
+      <button
+        v-if="showSidebarToggle"
+        type="button"
+        class="ui-icon-button text-content"
+        :title="
+          sidebarCollapsed
+            ? t('titlebar.showSidebar')
+            : t('titlebar.hideSidebar')
+        "
+        :aria-label="
+          sidebarCollapsed
+            ? t('titlebar.showSidebar')
+            : t('titlebar.hideSidebar')
+        "
+        :aria-expanded="!sidebarCollapsed"
+        @click="toggleSidebar"
+      >
         <LeftBar width="18" height="18" />
       </button>
-      <button type="button" class="ui-icon-button text-content disabled:opacity-30" :title="t('titlebar.back')"
-        :aria-label="t('titlebar.back')" :disabled="!canGoBack" @click="router.back()">
+      <button
+        type="button"
+        class="ui-icon-button text-content disabled:opacity-30"
+        :title="t('titlebar.back')"
+        :aria-label="t('titlebar.back')"
+        :disabled="!canGoBack"
+        @click="router.back()"
+      >
         <ArrowLeft width="18" height="18" />
       </button>
-      <button type="button" class="ui-icon-button text-content disabled:opacity-30" :title="t('titlebar.forward')"
-        :aria-label="t('titlebar.forward')" :disabled="!canGoForward" @click="router.forward()">
+      <button
+        type="button"
+        class="ui-icon-button text-content disabled:opacity-30"
+        :title="t('titlebar.forward')"
+        :aria-label="t('titlebar.forward')"
+        :disabled="!canGoForward"
+        @click="router.forward()"
+      >
         <ArrowRight width="18" height="18" />
       </button>
     </nav>
     <!-- 搜索窗口品牌 -->
     <div v-if="!isConfigRoute" class="titlebar-left" data-tauri-drag-region>
-      <img src="@/assets/128x128.png" alt="" class="titlebar-logo" data-tauri-drag-region />
+      <img
+        src="@/assets/128x128.png"
+        alt=""
+        class="titlebar-logo"
+        data-tauri-drag-region
+      />
       <span class="titlebar-app-name" data-tauri-drag-region>
         {{ state.appName }}
       </span>
     </div>
-    <div v-else
+    <div
+      v-else
       class="flex min-w-0 flex-1 items-center gap-1.5 pr-3 text-ui font-medium text-[var(--workspace-nav-text)]"
-      data-tauri-drag-region>
-      <el-dropdown trigger="click" placement="bottom-start" popper-class="titlebar-menu-popper titlebar-edit-menu"
-        :show-arrow="false" class="shrink-0" @visible-change="handleEditMenuVisibleChange"
-        @command="handleEditMenuCommand">
-        <button type="button" class="ui-action h-ui-icon-control-sm text-content" :class="{
-          'bg-[var(--settings-surface)] text-ui-heading': editMenuOpen
-        }" :aria-expanded="editMenuOpen" @mousedown.stop.prevent="captureEditCommands">
+      data-tauri-drag-region
+    >
+      <el-dropdown
+        trigger="click"
+        placement="bottom-start"
+        popper-class="titlebar-menu-popper titlebar-edit-menu"
+        :show-arrow="false"
+        class="shrink-0"
+        @visible-change="handleEditMenuVisibleChange"
+        @command="handleEditMenuCommand"
+      >
+        <button
+          type="button"
+          class="ui-action h-ui-icon-control-sm text-content"
+          :class="{
+            'bg-[var(--settings-surface)] text-ui-heading': editMenuOpen
+          }"
+          :aria-expanded="editMenuOpen"
+          @mousedown.stop.prevent="captureEditCommands"
+        >
           {{ t('common.edit') }}
         </button>
         <template #dropdown>
           <el-dropdown-menu>
-            <el-dropdown-item v-for="item in editMenuItems" :key="item.command" :command="item.command"
-              :divided="item.divided" :disabled="item.command !== 'settings' && !editCommands[item.command]
-                ">
+            <el-dropdown-item
+              v-for="item in editMenuItems"
+              :key="item.command"
+              :command="item.command"
+              :divided="item.divided"
+              :disabled="
+                item.command !== 'settings' && !editCommands[item.command]
+              "
+            >
               <span>{{ t(item.label) }}</span>
-              <kbd v-if="item.shortcut" class="ml-auto whitespace-nowrap font-ui text-ui-caption text-content">
+              <kbd
+                v-if="item.shortcut"
+                class="ml-auto whitespace-nowrap font-ui text-ui-caption text-content"
+              >
                 {{ item.shortcut }}
               </kbd>
             </el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
-      <el-dropdown trigger="click" placement="bottom-start" popper-class="titlebar-menu-popper" :show-arrow="false"
-        class="shrink-0" @visible-change="windowMenuOpen = $event" @command="handleWindowMenuCommand">
-        <button type="button" class="ui-action h-ui-icon-control-sm text-content" :class="{
-          'bg-[var(--settings-surface)] text-ui-heading': windowMenuOpen
-        }" :title="t('titlebar.windowMenu')" :aria-label="t('titlebar.windowMenu')" :aria-expanded="windowMenuOpen"
-          @mousedown.stop>
+      <el-dropdown
+        trigger="click"
+        placement="bottom-start"
+        popper-class="titlebar-menu-popper"
+        :show-arrow="false"
+        class="shrink-0"
+        @visible-change="windowMenuOpen = $event"
+        @command="handleWindowMenuCommand"
+      >
+        <button
+          type="button"
+          class="ui-action h-ui-icon-control-sm text-content"
+          :class="{
+            'bg-[var(--settings-surface)] text-ui-heading': windowMenuOpen
+          }"
+          :title="t('titlebar.windowMenu')"
+          :aria-label="t('titlebar.windowMenu')"
+          :aria-expanded="windowMenuOpen"
+          @mousedown.stop
+        >
           {{ t('titlebar.windowMenu') }}
         </button>
         <template #dropdown>
           <el-dropdown-menu>
-            <el-dropdown-item command="toggleSidebar" :disabled="!showSidebarToggle">
+            <el-dropdown-item
+              command="toggleSidebar"
+              :disabled="!showSidebarToggle"
+            >
               <span>
                 {{
                   sidebarCollapsed
@@ -78,21 +153,45 @@
                     : t('titlebar.pinWindow')
                 }}
               </span>
-              <Check v-if="isAlwaysOnTop" class="ml-auto" width="15" height="15" aria-hidden="true" />
+              <Check
+                v-if="isAlwaysOnTop"
+                class="ml-auto"
+                width="15"
+                height="15"
+                aria-hidden="true"
+              />
             </el-dropdown-item>
-            <el-dropdown-item command="minimize" divided :disabled="!isMinimizable || isChangingState">
+            <el-dropdown-item
+              command="minimize"
+              divided
+              :disabled="!isMinimizable || isChangingState"
+            >
               <span>{{ t('titlebar.minimize') }}</span>
             </el-dropdown-item>
-            <el-dropdown-item command="maximize" :disabled="!isMaximizable || isChangingState">
+            <el-dropdown-item
+              command="maximize"
+              :disabled="!isMaximizable || isChangingState"
+            >
               <span>{{ title }}</span>
             </el-dropdown-item>
             <el-dropdown-item command="close" :disabled="isChangingState">
               <span>{{ t('titlebar.close') }}</span>
             </el-dropdown-item>
-            <el-dropdown-item v-for="(tab, index) in visibleTabs" :key="tab.id" :divided="index === 0"
-              :command="`navigate:${tab.id}`" :aria-current="isTabActive(tab.path) ? 'page' : undefined">
+            <el-dropdown-item
+              v-for="(tab, index) in visibleTabs"
+              :key="tab.id"
+              :divided="index === 0"
+              :command="`navigate:${tab.id}`"
+              :aria-current="isTabActive(tab.path) ? 'page' : undefined"
+            >
               <span>{{ tab.label }}</span>
-              <Check v-if="isTabActive(tab.path)" class="ml-auto" width="15" height="15" aria-hidden="true" />
+              <Check
+                v-if="isTabActive(tab.path)"
+                class="ml-auto"
+                width="15"
+                height="15"
+                aria-hidden="true"
+              />
             </el-dropdown-item>
             <el-dropdown-item command="exitApp" divided>
               <span>{{ t('titlebar.exitApp') }}</span>
@@ -100,18 +199,43 @@
           </el-dropdown-menu>
         </template>
       </el-dropdown>
-      <el-dropdown trigger="click" placement="bottom-start" popper-class="titlebar-menu-popper" :show-arrow="false"
-        class="shrink-0" @visible-change="helpMenuOpen = $event" @command="handleHelpMenuCommand">
-        <button type="button" class="ui-action h-ui-icon-control-sm text-content" :class="{
-          'bg-[var(--settings-surface)] text-ui-heading': helpMenuOpen
-        }" :title="hasUpdate ? t('titlebar.updateAvailable') : t('titlebar.helpMenu')
-          " :aria-label="t('titlebar.helpMenu')" :aria-expanded="helpMenuOpen" :aria-description="hasUpdate ? t('titlebar.updateAvailable') : undefined
-            " @mousedown.stop>
+      <el-dropdown
+        trigger="click"
+        placement="bottom-start"
+        popper-class="titlebar-menu-popper"
+        :show-arrow="false"
+        class="shrink-0"
+        @visible-change="helpMenuOpen = $event"
+        @command="handleHelpMenuCommand"
+      >
+        <button
+          type="button"
+          class="ui-action h-ui-icon-control-sm text-content"
+          :class="{
+            'bg-[var(--settings-surface)] text-ui-heading': helpMenuOpen
+          }"
+          :title="
+            hasUpdate ? t('titlebar.updateAvailable') : t('titlebar.helpMenu')
+          "
+          :aria-label="t('titlebar.helpMenu')"
+          :aria-expanded="helpMenuOpen"
+          :aria-description="
+            hasUpdate ? t('titlebar.updateAvailable') : undefined
+          "
+          @mousedown.stop
+        >
           <span>{{ t('titlebar.helpMenu') }}</span>
-          <span v-if="hasUpdate" class="absolute right-0 top-0 flex h-2 w-2" aria-hidden="true">
+          <span
+            v-if="hasUpdate"
+            class="absolute right-0 top-0 flex h-2 w-2"
+            aria-hidden="true"
+          >
             <span
-              class="absolute inline-flex h-full w-full animate-ping rounded-full bg-workbench-warning opacity-60 motion-reduce:animate-none"></span>
-            <span class="relative inline-flex h-2 w-2 rounded-full bg-workbench-warning"></span>
+              class="absolute inline-flex h-full w-full animate-ping rounded-full bg-workbench-warning opacity-60 motion-reduce:animate-none"
+            ></span>
+            <span
+              class="relative inline-flex h-2 w-2 rounded-full bg-workbench-warning"
+            ></span>
           </span>
         </button>
         <template #dropdown>
@@ -130,7 +254,10 @@
                     : t('titlebar.checkUpdateMenu')
                 }}
               </span>
-              <span v-if="hasUpdate" class="ml-auto h-1.5 w-1.5 rounded-full bg-workbench-warning"></span>
+              <span
+                v-if="hasUpdate"
+                class="ml-auto h-1.5 w-1.5 rounded-full bg-workbench-warning"
+              ></span>
             </el-dropdown-item>
           </el-dropdown-menu>
         </template>
@@ -138,12 +265,23 @@
     </div>
 
     <!-- 中间：快捷搜索入口 -->
-    <div v-if="!isConfigRoute" class="titlebar-center" :class="{
-      'titlebar-center--drag-only': hideQuickSearch || !isWorkspace
-    }" data-tauri-drag-region>
-      <button v-show="!hideQuickSearch && isWorkspace" class="titlebar-quick-search" type="button"
-        :title="$t('titlebar.quickSearch')" :aria-label="$t('titlebar.quickSearch')" @mousedown.stop
-        @click.stop="openConfigQuickSearch">
+    <div
+      v-if="!isConfigRoute"
+      class="titlebar-center"
+      :class="{
+        'titlebar-center--drag-only': hideQuickSearch || !isWorkspace
+      }"
+      data-tauri-drag-region
+    >
+      <button
+        v-show="!hideQuickSearch && isWorkspace"
+        class="titlebar-quick-search"
+        type="button"
+        :title="$t('titlebar.quickSearch')"
+        :aria-label="$t('titlebar.quickSearch')"
+        @mousedown.stop
+        @click.stop="openConfigQuickSearch"
+      >
         <search class="quick-search-icon" width="15" height="15" />
         <span class="quick-search-placeholder">
           {{ $t('titlebar.quickSearchPlaceholder') }}
@@ -156,37 +294,68 @@
     <div class="titlebar-right">
       <!-- 配置窗口始终保留置顶；窄搜索窗口将其放入更多菜单 -->
       <template v-if="!isNarrow || isConfigRoute">
-        <button type="button" class="ui-icon-button titlebar-button" @click="handleTitlebar('isAlwaysOnTop')" :title="isAlwaysOnTop
-          ? $t('titlebar.unpinWindow')
-          : $t('titlebar.pinWindow')
-          " :aria-label="isAlwaysOnTop
-            ? $t('titlebar.unpinWindow')
-            : $t('titlebar.pinWindow')
-            " :aria-pressed="isAlwaysOnTop">
-          <Pushpin class="icon" :class="{
-            'icon-active': isAlwaysOnTop,
-            'app-icon--filled': isAlwaysOnTop
-          }" width="18" height="18" />
+        <button
+          type="button"
+          class="ui-icon-button titlebar-button"
+          @click="handleTitlebar('isAlwaysOnTop')"
+          :title="
+            isAlwaysOnTop
+              ? $t('titlebar.unpinWindow')
+              : $t('titlebar.pinWindow')
+          "
+          :aria-label="
+            isAlwaysOnTop
+              ? $t('titlebar.unpinWindow')
+              : $t('titlebar.pinWindow')
+          "
+          :aria-pressed="isAlwaysOnTop"
+        >
+          <Pushpin
+            class="icon"
+            :class="{
+              'icon-active': isAlwaysOnTop,
+              'app-icon--filled': isAlwaysOnTop
+            }"
+            width="18"
+            height="18"
+          />
         </button>
       </template>
 
       <!-- 搜索窗口的更多菜单；窄屏时合并导航入口 -->
-      <el-dropdown v-if="!isConfigRoute" ref="moreDropdownRef" trigger="click" placement="bottom-end" :teleported="true"
-        @command="handleMoreMenuCommand">
-        <button type="button" class="ui-icon-button titlebar-button" :title="$t('titlebar.more')"
-          :aria-label="$t('titlebar.more')">
+      <el-dropdown
+        v-if="!isConfigRoute"
+        ref="moreDropdownRef"
+        trigger="click"
+        placement="bottom-end"
+        :teleported="true"
+        @command="handleMoreMenuCommand"
+      >
+        <button
+          type="button"
+          class="ui-icon-button titlebar-button"
+          :title="$t('titlebar.more')"
+          :aria-label="$t('titlebar.more')"
+        >
           <more-one class="icon" width="18" height="18" />
           <span v-if="hasUpdate" class="update-dot"></span>
         </button>
         <template #dropdown>
           <el-dropdown-menu>
             <template v-if="isNarrow">
-              <el-dropdown-item v-for="tab in visibleTabs" :key="tab.id" :command="`navigate:${tab.id}`">
+              <el-dropdown-item
+                v-for="tab in visibleTabs"
+                :key="tab.id"
+                :command="`navigate:${tab.id}`"
+              >
                 <component :is="tab.icon" width="16" height="16" />
                 <span class="ml-2">{{ tab.label }}</span>
               </el-dropdown-item>
             </template>
-            <el-dropdown-item v-if="hideQuickSearch && canQuickSearch" command="search">
+            <el-dropdown-item
+              v-if="hideQuickSearch && canQuickSearch"
+              command="search"
+            >
               <Search width="16" height="16" />
               <span class="ml-2">{{ $t('titlebar.quickSearch') }}</span>
             </el-dropdown-item>
@@ -200,7 +369,12 @@
               <span v-if="hasUpdate" class="update-dot-inline"></span>
             </el-dropdown-item>
             <el-dropdown-item v-if="isNarrow" command="pinWindow">
-              <Pushpin width="16" height="16" class="align-middle" :class="{ 'app-icon--filled': isAlwaysOnTop }" />
+              <Pushpin
+                width="16"
+                height="16"
+                class="align-middle"
+                :class="{ 'app-icon--filled': isAlwaysOnTop }"
+              />
               <span class="ml-2">
                 {{
                   isAlwaysOnTop
@@ -217,28 +391,62 @@
         </template>
       </el-dropdown>
 
-      <div v-if="!isContentDetailRoute" class="titlebar-divider titlebar-divider--thick"></div>
+      <div
+        v-if="!isContentDetailRoute"
+        class="titlebar-divider titlebar-divider--thick"
+      ></div>
 
-      <button type="button" class="ui-icon-button titlebar-button" @click="handleTitlebar('minimize')" @mousedown.stop
-        :disabled="!isMinimizable || isChangingState" :title="$t('titlebar.minimize')"
-        :aria-label="$t('titlebar.minimize')">
+      <button
+        type="button"
+        class="ui-icon-button titlebar-button"
+        @click="handleTitlebar('minimize')"
+        @mousedown.stop
+        :disabled="!isMinimizable || isChangingState"
+        :title="$t('titlebar.minimize')"
+        :aria-label="$t('titlebar.minimize')"
+      >
         <minus class="icon" width="18" height="18" />
       </button>
-      <button ref="maximizeButton" type="button" class="ui-icon-button titlebar-button"
-        :class="{ 'bg-ui-hover': maximizeHovered }" @click="handleTitlebar('maximize')" @mousedown.stop
-        :disabled="!isMaximizable || isChangingState" :title="title" :aria-label="title">
-        <component :is="isMaximized ? RestoreWindow : SquareSmall" class="icon" width="18" height="18" />
+      <button
+        ref="maximizeButton"
+        type="button"
+        class="ui-icon-button titlebar-button"
+        :class="{ 'bg-ui-hover': maximizeHovered }"
+        @click="handleTitlebar('maximize')"
+        @mousedown.stop
+        :disabled="!isMaximizable || isChangingState"
+        :title="title"
+        :aria-label="title"
+      >
+        <component
+          :is="isMaximized ? RestoreWindow : SquareSmall"
+          class="icon"
+          width="18"
+          height="18"
+        />
       </button>
-      <button type="button" class="ui-icon-button titlebar-button titlebar-button--close"
-        @click="handleTitlebar('close')" @mousedown.stop :title="$t('titlebar.close')"
-        :aria-label="$t('titlebar.close')">
+      <button
+        type="button"
+        class="ui-icon-button titlebar-button titlebar-button--close"
+        @click="handleTitlebar('close')"
+        @mousedown.stop
+        :title="$t('titlebar.close')"
+        :aria-label="$t('titlebar.close')"
+      >
         <close-small class="icon" width="18" height="18" />
       </button>
     </div>
   </main>
-  <ConfigQuickSearch v-if="canQuickSearch" :model-value="quickSearchVisible"
-    @update:model-value="setQuickSearchVisible" />
-  <CommonDialog v-model="aboutVisible" :title="t('titlebar.aboutApp')" width="380px">
+  <ConfigQuickSearch
+    v-if="canQuickSearch"
+    :model-value="quickSearchVisible"
+    @update:model-value="setQuickSearchVisible"
+  />
+  <CommonDialog
+    v-model="aboutVisible"
+    :title="t('titlebar.aboutApp')"
+    width="380px"
+  >
     <div class="flex items-center gap-4 py-2">
       <img src="@/assets/128x128.png" alt="" class="h-14 w-14 shrink-0" />
       <div class="min-w-0">
@@ -254,12 +462,19 @@
       {{ t('userCenter.appDescription') }}
     </p>
   </CommonDialog>
-  <CommonDialog v-model="whatsNewVisible" :title="t('titlebar.whatsNew')" width="600px">
+  <CommonDialog
+    v-model="whatsNewVisible"
+    :title="t('titlebar.whatsNew')"
+    width="600px"
+  >
     <div>
       <p class="mb-4 text-ui-caption text-content">
         {{ t('titlebar.currentRelease', { version: state.appVersion }) }}
       </p>
-      <div class="release-notes max-h-[min(60vh,32rem)] overflow-y-auto pr-2" v-html="releaseNotesHtml"></div>
+      <div
+        class="release-notes max-h-[min(60vh,32rem)] overflow-y-auto pr-2"
+        v-html="releaseNotesHtml"
+      ></div>
     </div>
   </CommonDialog>
 </template>
@@ -334,30 +549,30 @@ const editMenuItems: {
   shortcut?: string;
   divided?: boolean;
 }[] = [
-    { command: 'undo', label: 'codeEditor.undo', shortcut: 'Ctrl+Z' },
-    { command: 'redo', label: 'codeEditor.redo', shortcut: 'Ctrl+Y' },
-    {
-      command: 'cut',
-      label: 'contextMenu.cut',
-      shortcut: 'Ctrl+X',
-      divided: true
-    },
-    { command: 'copy', label: 'contextMenu.copy', shortcut: 'Ctrl+C' },
-    { command: 'paste', label: 'contextMenu.paste', shortcut: 'Ctrl+V' },
-    { command: 'delete', label: 'common.delete' },
-    {
-      command: 'selectAll',
-      label: 'contextMenu.selectAll',
-      shortcut: 'Ctrl+A',
-      divided: true
-    },
-    {
-      command: 'settings',
-      label: 'titlebar.settings',
-      shortcut: 'Ctrl+,',
-      divided: true
-    }
-  ];
+  { command: 'undo', label: 'codeEditor.undo', shortcut: 'Ctrl+Z' },
+  { command: 'redo', label: 'codeEditor.redo', shortcut: 'Ctrl+Y' },
+  {
+    command: 'cut',
+    label: 'contextMenu.cut',
+    shortcut: 'Ctrl+X',
+    divided: true
+  },
+  { command: 'copy', label: 'contextMenu.copy', shortcut: 'Ctrl+C' },
+  { command: 'paste', label: 'contextMenu.paste', shortcut: 'Ctrl+V' },
+  { command: 'delete', label: 'common.delete' },
+  {
+    command: 'selectAll',
+    label: 'contextMenu.selectAll',
+    shortcut: 'Ctrl+A',
+    divided: true
+  },
+  {
+    command: 'settings',
+    label: 'titlebar.settings',
+    shortcut: 'Ctrl+,',
+    divided: true
+  }
+];
 let lastEditTarget: HTMLElement | null = null;
 const windowMenuOpen = ref(false);
 const helpMenuOpen = ref(false);
@@ -852,7 +1067,6 @@ onUnmounted(() => {
 }
 
 @keyframes pulse-dot {
-
   0%,
   100% {
     opacity: 1;
