@@ -5,7 +5,7 @@
   "plugins": [
     {
       "id": "screenshot",
-      "version": "2.0.75",
+      "version": "2.0.76",
       "name": {
         "i18nKey": "plugins.screenshot.name",
         "fallback": "Screenshot, OCR, and Pins"
@@ -15,11 +15,11 @@
         "fallback": "Screenshot annotation, color picker, pin windows, OCR, and screenshot translation."
       },
       "category": "capture",
-      "packageUrl": "https://github.com/GigaPuddings/snippets-code-plugin-screenshot/archive/refs/tags/2.0.75.zip",
+      "packageUrl": "https://github.com/GigaPuddings/snippets-code-plugin-screenshot/archive/refs/tags/2.0.76.zip",
       "builtinPluginId": "screenshot",
       "status": "included",
-      "sizeBytes": 417816,
-      "sha256": "7aca7850c7be7c0d91488bf306990992f11fcff100d4a9fc9fb50629d9cb4b1c",
+      "sizeBytes": 420576,
+      "sha256": "7e956b4529cc6a3b2882422f7d1a8b99c3c1afa18881fe7b53a2010c497acdf5",
       "optionalDependencies": [
         "screenshot-rapidocr",
         "translation",
@@ -33,7 +33,7 @@
       "minAppVersion": "2.2.20",
       "compatibleAppVersion": ">=2.2.20",
       "repository": "https://github.com/GigaPuddings/snippets-code-plugin-screenshot",
-      "releaseUrl": "https://github.com/GigaPuddings/snippets-code-plugin-screenshot/releases/tag/2.0.75"
+      "releaseUrl": "https://github.com/GigaPuddings/snippets-code-plugin-screenshot/releases/tag/2.0.76"
     },
     {
       "id": "screenshot-rapidocr",

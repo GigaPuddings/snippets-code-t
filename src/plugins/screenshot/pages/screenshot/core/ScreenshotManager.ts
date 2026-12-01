@@ -42,21 +42,20 @@ import {
   sortOcrTextBlocksByReadingOrder,
   type PageOcrResult
 } from '../../../utils/ocr';
-import { detectTranslationLanguage } from '@/utils/text';
 import {
   getScreenshotTranslationTarget,
   saveScreenshotTranslationTarget,
-  resolveScreenshotTarget,
   type ScreenshotTranslationTarget
 } from '../../../utils/translationLanguages';
 import { composeScreenshot, type ScreenshotOutput } from './composeScreenshot';
 import { translateParagraphs } from './translateParagraphs';
+import { createTranslationLayout } from './translationPreview';
 import {
   constrainShapeEndPoint,
   distance,
   rectFromPoints
 } from '../utils/geometry';
-import { reflowOcrBlocks } from './OcrLayoutReflow';
+import { reflowOcrBlocks, type TranslationParagraph } from './OcrLayoutReflow';
 import { VisualSnapClient } from './VisualSnapClient';
 import { SelectionCandidateStabilizer } from './SelectionCandidateStabilizer';
 import {
@@ -133,6 +132,7 @@ export class ScreenshotManager {
   private mosaicMode: 'solid' | 'pixelate' = 'pixelate';
   private translationController?: AbortController;
   private translationBounds?: Rect;
+  private layoutTranslation?: ReturnType<typeof createTranslationLayout>;
   private targetPreference = getScreenshotTranslationTarget();
   private copiedTimer?: ReturnType<typeof setTimeout>;
   private pickerComposite?: HTMLCanvasElement;
@@ -203,8 +203,6 @@ export class ScreenshotManager {
   private translationOverlay: TranslationOverlay = {
     isVisible: false,
     isLoading: false,
-    sourceLanguage: 'auto',
-    targetLanguage: 'zh',
     engine: 'bing' // 默认值，实际值由组件初始化时从后端获取并设置
   };
 
@@ -2696,6 +2694,7 @@ export class ScreenshotManager {
     overlay: TranslationOverlay,
     signal: AbortSignal
   ): Promise<void> {
+    let stage = 'recognition';
     try {
       // Freeze pixels before any asynchronous model or capability lookup.
       const canvas = this.composeSelection('recognition');
@@ -2715,8 +2714,6 @@ export class ScreenshotManager {
         result = { blocks: [], full_text: '' };
       }
       if (local && !result.full_text.trim() && !result.blocks.length) {
-        overlay.loadingStage = 'starting-service';
-        this.notifyTranslationChange();
         const transcript = await recognizeImageWithLocalAi(
           canvas.toDataURL('image/png'),
           'auto',
@@ -2735,48 +2732,49 @@ export class ScreenshotManager {
         .flatMap((column) => sortOcrTextBlocksByReadingOrder(column.blocks))
         .map((block) => this.toDisplayBlock(block, dpr));
       // Preserve the full transcript if only some of its lines have reliable boxes.
-      const paragraphs =
-        positioned.length === result.blocks.length
+      const entries: TranslationParagraph[] =
+        positioned.length && positioned.length === result.blocks.length
           ? columns.flatMap(({ name, blocks }) =>
               reflowOcrBlocks(
                 blocks,
                 name === 'article' ? {} : { mode: 'rows' }
-              ).map((paragraph) => ({ ...paragraph, pageRegion: name }))
+              )
             )
-          : [];
-      if (paragraphs.length) {
-        overlay.paragraphBlocks = paragraphs;
-      } else if (result.full_text.trim()) {
-        overlay.unpositionedParagraphs = transcriptSections(
-          result.full_text
-        ).map(({ type, text }) => ({
-          text,
-          blocks: [],
-          isCodeBlock: type === 'code'
-        }));
-      } else {
+          : this.transcriptParagraphs(result.full_text, positioned);
+      if (!entries.length)
         throw new Error(i18n.global.t('pin.noTextRecognized'));
+      overlay.paragraphs = entries;
+      if (positioned.length) {
+        try {
+          this.layoutTranslation = createTranslationLayout(
+            canvas,
+            positioned,
+            dpr
+          );
+        } catch (error) {
+          // Presentation is optional when the WebView cannot read back pixels.
+          logger.debug('[截图] 无法采样翻译区域背景', error);
+        }
       }
-      const source = detectTranslationLanguage(result.full_text);
-      overlay.sourceLanguage = source;
-      overlay.targetLanguage = resolveScreenshotTarget(
-        source,
-        this.targetPreference
-      );
-      const entries = overlay.unpositionedParagraphs || paragraphs;
-      overlay.total = entries.length;
+      canvas.width = canvas.height = 0;
       for (const paragraph of entries) paragraph.translationStatus = 'pending';
-      if (local) overlay.loadingStage = 'translating';
       this.notifyTranslationChange();
+      stage = 'translation';
       await this.runTranslationQueue(overlay, signal);
     } catch (error) {
       if (signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
       overlay.errorMessage = this.getOcrTranslationErrorMessage(message);
+      logger.error('[截图翻译] 处理失败', {
+        engine: overlay.engine,
+        stage,
+        code: message.match(
+          /^(?:RAPIDOCR|AI_OCR|OCR|OPTIONAL_PLUGIN)_[A-Z_]+/
+        )?.[0]
+      });
     } finally {
       if (!signal.aborted) {
         overlay.isLoading = false;
-        overlay.loadingStage = undefined;
         this.notifyTranslationChange();
       }
     }
@@ -2786,46 +2784,44 @@ export class ScreenshotManager {
     overlay: TranslationOverlay,
     signal: AbortSignal
   ): Promise<void> {
-    const paragraphs =
-      overlay.unpositionedParagraphs || overlay.paragraphBlocks;
+    const paragraphs = overlay.paragraphs;
     if (!paragraphs) return;
-    const publish = () => {
-      if (signal.aborted) return;
-      const completed = paragraphs.filter(
-        (p) => p.translationStatus !== 'pending'
-      );
-      overlay.completed = completed.length;
-      overlay.partialFailureCount = completed.filter(
-        (p) => p.translationStatus === 'failed'
-      ).length;
-      const readable = completed.filter(
-        (p) => p.translationStatus !== 'failed'
-      );
-      overlay.readingText = readable
-        .filter((p) => !p.pageRegion || p.pageRegion === 'article')
-        .map((p) => p.translatedText ?? p.text)
-        .join('\n\n');
-      const margins: TranslationOverlay['pageMargins'] = {};
-      for (const { pageRegion, translatedText, text } of readable) {
-        if (!pageRegion || pageRegion === 'article') continue;
-        const line = translatedText ?? text;
-        margins[pageRegion] = margins[pageRegion]
-          ? margins[pageRegion] + '\n' + line
-          : line;
-      }
-      overlay.pageMargins = margins;
-      if (overlay.partialFailureCount === paragraphs.length)
-        overlay.errorMessage = paragraphs[0].translationError;
-      this.notifyTranslationChange();
-    };
     await translateParagraphs(
       paragraphs,
       overlay.engine,
       this.targetPreference,
       this.offlineModelActivated,
-      signal,
-      publish
+      signal
     );
+    signal.throwIfAborted();
+    for (const paragraph of paragraphs) {
+      if (
+        paragraph.preview === undefined &&
+        paragraph.translationStatus === 'translated'
+      )
+        paragraph.preview = this.layoutTranslation?.(paragraph) ?? null;
+    }
+    overlay.partialFailureCount = paragraphs.filter(
+      (paragraph) => paragraph.translationStatus === 'failed'
+    ).length;
+    if (overlay.partialFailureCount === paragraphs.length) {
+      overlay.errorMessage = paragraphs[0].translationError;
+      logger.error('[截图翻译] 翻译引擎未返回可用译文', {
+        engine: overlay.engine,
+        failedParagraphs: overlay.partialFailureCount
+      });
+    } else if (
+      paragraphs.some(
+        (paragraph) => paragraph.translationStatus === 'translated'
+      ) &&
+      !paragraphs.some((paragraph) => paragraph.preview?.lines.length)
+    ) {
+      logger.error('[截图翻译] 译文无法定位', {
+        engine: overlay.engine,
+        sourceBoxes: overlay.sourceBlocks?.length ?? 0,
+        paragraphs: paragraphs.length
+      });
+    }
   }
 
   async retryFailedTranslation(): Promise<void> {
@@ -2838,15 +2834,12 @@ export class ScreenshotManager {
       !overlay.partialFailureCount
     )
       return;
-    for (const paragraph of overlay.unpositionedParagraphs ||
-      overlay.paragraphBlocks ||
-      []) {
+    for (const paragraph of overlay.paragraphs || []) {
       if (paragraph.translationStatus !== 'failed') continue;
       paragraph.translationStatus = 'pending';
       paragraph.translationError = undefined;
     }
     overlay.errorMessage = undefined;
-    overlay.completed = (overlay.total || 0) - overlay.partialFailureCount;
     overlay.partialFailureCount = 0;
     overlay.isLoading = true;
     this.notifyTranslationChange();
@@ -2885,6 +2878,33 @@ export class ScreenshotManager {
       : i18n.global.t('screenshotTool.ocrTranslationFailed');
   }
 
+  private transcriptParagraphs(
+    text: string,
+    positioned: OcrTextBlock[]
+  ): TranslationParagraph[] {
+    const sections = transcriptSections(text);
+    // Only attach a partially positioned transcript to an unambiguous exact match.
+    const unique = new Map<string, OcrTextBlock | null>();
+    for (const block of positioned) {
+      const key = block.text.trim();
+      unique.set(key, unique.has(key) ? null : block);
+    }
+    const seen = new Set<string>();
+    for (const section of sections) {
+      const key = section.text.trim();
+      if (seen.has(key)) unique.delete(key);
+      seen.add(key);
+    }
+    return sections.map(({ type, text }) => {
+      const match = unique.get(text.trim());
+      return {
+        text,
+        blocks: match ? [match] : [],
+        isCodeBlock: type === 'code'
+      };
+    });
+  }
+
   private toDisplayBlock(block: OcrTextBlock, dpr: number): OcrTextBlock {
     return {
       ...block,
@@ -2900,12 +2920,11 @@ export class ScreenshotManager {
   clearTranslationOverlay(): void {
     this.translationController?.abort();
     this.translationController = undefined;
+    this.layoutTranslation = undefined;
     this.translationBounds = undefined;
     this.translationOverlay = {
       isVisible: false,
       isLoading: false,
-      sourceLanguage: 'auto',
-      targetLanguage: this.targetPreference,
       engine: this.translationOverlay.engine
     };
     this.notifyTranslationChange();
@@ -3033,11 +3052,9 @@ export class ScreenshotManager {
     this.allWindows = [];
 
     // 清理翻译覆盖层
+    this.layoutTranslation = undefined;
     this.translationOverlay.sourceBlocks = undefined;
-    this.translationOverlay.paragraphBlocks = [];
-    this.translationOverlay.unpositionedParagraphs = undefined;
-    this.translationOverlay.readingText = undefined;
-    this.translationOverlay.pageMargins = undefined;
+    this.translationOverlay.paragraphs = undefined;
     this.translationOverlay.isVisible = false;
     this.translationOverlay.isLoading = false;
 

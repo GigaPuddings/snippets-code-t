@@ -1,5 +1,9 @@
 <template>
-  <div class="screenshot-container" @mousedown.capture="commitOutsideEditor">
+  <div
+    ref="containerRef"
+    class="screenshot-container"
+    @mousedown.capture="commitOutsideEditor"
+  >
     <!-- 画布 -->
     <canvas ref="canvasRef" class="drawing-canvas"></canvas>
     <div
@@ -10,12 +14,54 @@
     ></div>
     <div
       v-if="translation?.isLoading && state.selectionRect"
-      class="translation-outline"
+      class="translation-scan"
       :style="selectionStyle"
       aria-hidden="true"
     ></div>
     <div
-      v-if="translation?.isVisible && sourceLines.length && state.selectionRect"
+      v-if="
+        translationFinished &&
+        !showOriginal &&
+        previews.length &&
+        state.selectionRect
+      "
+      ref="previewTextRef"
+      class="translation-text-layer"
+      :style="selectionStyle"
+      role="region"
+      tabindex="0"
+      :aria-label="m('screenshot.reading')"
+    >
+      <div
+        v-for="{ id, preview, text } in previews"
+        :key="id"
+        :title="preview.clipped ? text : undefined"
+      >
+        <span
+          v-for="(line, index) in preview.lines"
+          :key="index"
+          :style="{
+            left: line.x + 'px',
+            top: line.y + 'px',
+            width: line.width + 'px',
+            height: line.height + 'px',
+            font:
+              line.fontSize +
+              'px/' +
+              line.height +
+              'px ' +
+              OCR_TEXT_FONT_FAMILY,
+            color: line.color,
+            backgroundColor: line.background
+          }"
+          v-text="line.text"
+        ></span>
+      </div>
+    </div>
+    <div
+      v-else-if="
+        translation?.isVisible && sourceLines.length && state.selectionRect
+      "
       ref="sourceTextRef"
       class="source-text-layer"
       :style="selectionStyle"
@@ -47,6 +93,14 @@
       v-if="state.selectionRect && !isDrawing"
       :style="toolbarStyle"
       class="toolbar"
+      :class="{
+        'toolbar-scroll': needsToolbarScroll && translationFinished,
+        'toolbar-dragging': dragging
+      }"
+      :tabindex="translationFinished ? 0 : undefined"
+      :aria-description="
+        translationFinished ? m('screenshot.moveToolbar') : undefined
+      "
       :current-tool="state.currentTool"
       :current-color="state.currentStyle.color"
       :current-line-width="state.currentStyle.lineWidth"
@@ -56,7 +110,10 @@
       :current-selection-corner-radius="state.selectionCornerRadius"
       :busy="!!pendingAction"
       :current-mosaic-mode="state.mosaicMode"
-      :translation-loading="!!translation?.isLoading"
+      :translation-action-label="translationActionLabel"
+      :translation-original-visible="showOriginal"
+      :show-translation-options="showTranslationOptions"
+      :draggable-edges="translationFinished"
       :target-preference="state.targetPreference"
       :can-undo="state.canUndo"
       :can-redo="state.canRedo"
@@ -81,77 +138,39 @@
       @save="handleSave"
       @confirm="handleConfirm"
       @cancel="closeWindow"
+      @pointerdown="startDrag"
+      @pointermove="moveDrag"
+      @pointerup="endDrag"
+      @pointercancel="endDrag"
+      @lostpointercapture="endDrag"
+      @keydown.self="nudge"
     >
-      <section
-        v-if="translation?.isVisible"
-        class="capture-feedback"
-        :aria-label="m('screenshot.reading')"
-      >
-        <div class="flex flex-wrap items-center gap-2">
-          <span role="status" class="grow">{{ translationStatus }}</span>
-          <button
-            v-if="
-              !translation.isLoading &&
-              (translation.partialFailureCount || translation.errorMessage)
-            "
-            type="button"
-            @click="
-              translation.partialFailureCount
-                ? screenshotManager?.retryFailedTranslation()
-                : screenshotManager?.executeTranslation()
-            "
-          >
-            {{
-              translation.partialFailureCount
-                ? m('screenshot.retryFailed')
-                : $t('common.retry')
-            }}
-          </button>
-          <button
-            type="button"
-            @click="screenshotManager?.clearTranslationOverlay()"
-          >
-            {{
-              translation.isLoading ? $t('screenshot.cancel') : $t('pin.close')
-            }}
-          </button>
-        </div>
-        <p
-          v-if="translation.partialFailureCount && translation.errorMessage"
-          class="mt-1"
-        >
-          {{ translation.errorMessage }}
-        </p>
+      <template #translation-feedback>
         <div
-          v-if="translation.readingText"
-          ref="translatedTextRef"
-          tabindex="0"
-          class="reading-text"
+          v-if="translationIssue"
+          class="translation-feedback"
+          :class="{ 'capture-feedback': !showTranslationOptions }"
+          role="alert"
         >
-          {{ translation.readingText }}
+          <span>{{ translationIssue }}</span>
+          <button
+            v-if="translation?.partialFailureCount && previews.length"
+            type="button"
+            @click="screenshotManager?.retryFailedTranslation()"
+          >
+            {{ m('screenshot.retryFailed') }}
+          </button>
         </div>
-        <details
-          v-for="(text, region) in translation.pageMargins"
-          :key="region"
-          name="capture-page-regions"
-          class="mt-1"
-        >
-          <summary class="cursor-pointer">
-            {{ m('screenshot.pageRegions.' + region) }}
-          </summary>
-          <div tabindex="0" class="reading-text">{{ text }}</div>
-        </details>
-        <details v-if="unpositionedSource" class="mt-1">
-          <summary class="cursor-pointer">
-            {{ m('screenshot.originalTranscript') }}
-          </summary>
-          <div tabindex="0" class="reading-text">{{ unpositionedSource }}</div>
-        </details>
-      </section>
+      </template>
       <p v-if="actionStatus" class="capture-feedback" role="status">
         {{ actionStatus }}
       </p>
     </ToolbarSection>
+    <span class="sr-only" role="status">
+      {{
+        translation?.isLoading ? m('screenshotTool.recognizingTranslation') : ''
+      }}
+    </span>
     <div
       v-if="state.backgroundError"
       class="capture-feedback absolute top-4 left-1/2 z-30 -translate-x-1/2"
@@ -241,12 +260,14 @@ import {
   OCR_TEXT_FONT_SIZE
 } from '../../utils/ocrTextMetrics';
 import ToolbarSection from './components/ToolbarSection.vue';
+import { useCaptureToolbar } from './useCaptureToolbar';
 import { useI18n } from 'vue-i18n';
 import { captureMessages } from './components/messages';
 import { logger } from '@/utils/logger';
 
 // 组件引用
 const canvasRef = ref<HTMLCanvasElement>();
+const containerRef = ref<HTMLElement>();
 const { t: m } = useI18n({
   useScope: 'local',
   messages: captureMessages,
@@ -279,8 +300,21 @@ const actionStatus = computed(() => {
   return m('screenshot.working', { action: m('screenshot.' + action) });
 });
 const translation = shallowRef<TranslationOverlay>();
+const translationFinished = computed(
+  () => !!translation.value && !translation.value.isLoading
+);
 const sourceTextRef = ref<HTMLElement>();
-const translatedTextRef = ref<HTMLElement>();
+const previewTextRef = ref<HTMLElement>();
+const showOriginal = ref(false);
+const previews = computed(() =>
+  (translation.value?.paragraphs ?? []).flatMap((p, id) =>
+    p.preview?.lines.length
+      ? [{ id, preview: p.preview, text: p.translatedText }]
+      : []
+  )
+);
+const activeTextRegion = (): HTMLElement | undefined =>
+  previewTextRef.value ?? sourceTextRef.value;
 const sourceBlocks = computed(() => translation.value?.sourceBlocks);
 const sourceLines = computed(() => {
   const measure = createOcrTextMeasurer();
@@ -297,33 +331,39 @@ const sourceLines = computed(() => {
     };
   });
 });
-const unpositionedSource = computed(() =>
-  translation.value?.unpositionedParagraphs?.map((p) => p.text).join('\n\n')
-);
-const translationStatus = computed(() => {
+const translationIssue = computed(() => {
   const overlay = translation.value;
-  if (!overlay) return '';
+  if (!overlay || overlay.isLoading) return '';
+  if (overlay.errorMessage) return overlay.errorMessage;
   if (overlay.partialFailureCount)
     return m('screenshot.failedParagraphs', {
       count: overlay.partialFailureCount
     });
-  if (overlay.errorMessage) return overlay.errorMessage;
-  if (overlay.total)
-    return m('screenshot.progress', {
-      done: overlay.completed || 0,
-      total: overlay.total
-    });
-  if (!overlay.isLoading) return m('screenshot.reading');
-  if (overlay.loadingStage === 'starting-service')
-    return m('screenshotTool.startingAi');
-  if (overlay.loadingStage === 'translating')
-    return m('screenshotTool.translatingWithAi');
-  return m('screenshotTool.recognizingTranslation');
+  if (
+    !previews.value.length &&
+    overlay.paragraphs?.some((p) => p.translationStatus === 'translated')
+  )
+    return m('screenshot.inlineUnavailable');
+  return '';
+});
+const showTranslationOptions = computed(
+  () =>
+    !translation.value ||
+    (Boolean(translationIssue.value) && !previews.value.length)
+);
+const translationActionLabel = computed(() => {
+  if (translation.value?.isLoading) return m('screenshot.cancelTranslation');
+  if (previews.value.length)
+    return m(
+      showOriginal.value
+        ? 'screenshot.showTranslation'
+        : 'screenshot.showOriginal'
+    );
+  return m('screenshot.translate');
 });
 let userChangedEngine = false;
 let blurTimer: ReturnType<typeof setTimeout> | undefined;
 const translateEngine = ref<'google' | 'bing' | 'offline' | 'local-ai'>('bing'); // 翻译引擎
-const toolbarSize = ref({ width: 590, height: 50 });
 let isClosing = false;
 const editingAnnotation = shallowRef<BaseAnnotation | null>(null);
 
@@ -367,60 +407,21 @@ const selectionStyle = computed(() => {
   };
 });
 
-// 工具栏样式
-const toolbarStyle = computed(() => {
-  if (!state.value.selectionRect) return {};
-
-  const { x, y, width, height } = state.value.selectionRect;
-  const edgeMargin = 10;
-  const toolbarGap = 12;
-  const toolbarWidth = Math.min(
-    toolbarSize.value.width,
-    Math.max(0, window.innerWidth - edgeMargin * 2)
-  );
-  const toolbarHeight = Math.min(
-    toolbarSize.value.height,
-    Math.max(0, window.innerHeight - edgeMargin * 2)
-  );
-  const maxTop = Math.max(
-    edgeMargin,
-    window.innerHeight - toolbarHeight - edgeMargin
-  );
-  const maxLeft = Math.max(
-    edgeMargin,
-    window.innerWidth - toolbarWidth - edgeMargin
-  );
-
-  // 决定工具栏位置
-  let top: number;
-  // 1. 优先尝试放在选区下方
-  if (
-    y + height + toolbarHeight + toolbarGap <=
-    window.innerHeight - edgeMargin
-  ) {
-    top = y + height + toolbarGap;
-  }
-  // 2. 否则，尝试放在选区上方
-  else if (y - toolbarHeight - toolbarGap >= edgeMargin) {
-    top = y - toolbarHeight - toolbarGap;
-  }
-  // 3. 如果上下都没空间，则放在选区内部的底部
-  else {
-    top = y + height - toolbarHeight - edgeMargin;
-  }
-  top = Math.min(Math.max(top, edgeMargin), maxTop);
-
-  // 与选区水平居中，空间不足时贴近屏幕安全边距。
-  const left = Math.min(
-    Math.max(x + (width - toolbarWidth) / 2, edgeMargin),
-    maxLeft
-  );
-
-  return {
-    left: `${left}px`,
-    top: `${top}px`
-  };
-});
+const {
+  style: toolbarStyle,
+  needsScroll: needsToolbarScroll,
+  dragging,
+  startDrag,
+  moveDrag,
+  endDrag,
+  nudge,
+  resetPosition
+} = useCaptureToolbar(
+  containerRef,
+  () => toolbarRef.value?.toolbarContainerRef,
+  () => state.value.selectionRect,
+  translationFinished
+);
 
 // 尺寸信息样式
 const sizeInfoStyle = computed(() => {
@@ -496,6 +497,14 @@ const textInputStyle = computed(() => {
 const handleToolSelect = (tool: ToolType) => {
   if (pendingAction.value) return;
   actionError.value = '';
+  if (tool === ToolType.Translate && translation.value) {
+    if (translation.value.isLoading || !previews.value.length) {
+      screenshotManager?.clearTranslationOverlay();
+    } else {
+      showOriginal.value = !showOriginal.value;
+    }
+    return;
+  }
   if (tool === ToolType.Pin || tool === ToolType.Ocr) {
     void runOutput(tool === ToolType.Pin ? 'pin' : 'ocr');
     return;
@@ -746,10 +755,7 @@ const handleKeydown = (event: KeyboardEvent) => {
     !event.altKey &&
     !event.shiftKey
   ) {
-    selectTranslationText(
-      event,
-      translatedTextRef.value ?? sourceTextRef.value
-    );
+    selectTranslationText(event, activeTextRegion());
     return;
   }
   if (state.value.selectionRect && mod && key === 's') {
@@ -759,7 +765,7 @@ const handleKeydown = (event: KeyboardEvent) => {
   }
   if (
     target?.closest(
-      'input, select, textarea, summary, [contenteditable="true"], .reading-text, .source-text-layer'
+      'input, select, textarea, [contenteditable="true"], .source-text-layer, .translation-text-layer'
     )
   )
     return;
@@ -787,7 +793,7 @@ const handleKeydown = (event: KeyboardEvent) => {
 
 function handleCopy(event: ClipboardEvent): void {
   if (translation.value?.isVisible)
-    copyTranslationText(event, translatedTextRef.value ?? sourceTextRef.value);
+    copyTranslationText(event, activeTextRegion());
 }
 
 // 关闭窗口
@@ -822,20 +828,11 @@ const handleStateChange = () => {
     state.value = newState;
     const overlay = screenshotManager?.getTranslationState();
     translation.value = overlay?.isVisible ? { ...overlay } : undefined;
+    if (!translation.value) {
+      showOriginal.value = false;
+      resetPosition();
+    }
   }
-};
-
-const updateToolbarSize = () => {
-  const measured = toolbarRef.value?.getToolbarSize?.();
-  if (!measured) return;
-  toolbarSize.value = measured;
-};
-
-const handleToolbarResize = (event: Event) => {
-  const detail = (event as CustomEvent<{ width: number; height: number }>)
-    .detail;
-  if (!detail) return;
-  toolbarSize.value = detail;
 };
 
 // 生命周期
@@ -857,8 +854,6 @@ onMounted(async () => {
   document.addEventListener('keydown', cancelCaptureOnEscape, true);
   document.addEventListener('keydown', handleKeydown);
   document.addEventListener('copy', handleCopy);
-  window.addEventListener('resize', updateToolbarSize);
-  window.addEventListener('screenshot-toolbar-resize', handleToolbarResize);
 
   // Registering listeners and uploading the first frame can proceed together.
   const closeListener = listen('screenshot-close-requested', () => {
@@ -938,8 +933,6 @@ onUnmounted(() => {
   document.removeEventListener('keydown', cancelCaptureOnEscape, true);
   document.removeEventListener('keydown', handleKeydown);
   document.removeEventListener('copy', handleCopy);
-  window.removeEventListener('resize', updateToolbarSize);
-  window.removeEventListener('screenshot-toolbar-resize', handleToolbarResize);
 
   // 清理Tauri事件监听器
   unlistenBlur.value?.();
@@ -968,34 +961,53 @@ onUnmounted(() => {
     inset 0 0 0 1px rgb(0 0 0 / 60%);
 }
 
-.translation-outline {
-  @apply pointer-events-none absolute z-[3];
+.translation-scan {
+  @apply absolute z-[4] overflow-hidden pointer-events-none;
 
-  outline: 1px solid var(--el-color-primary);
+  outline: 1px solid
+    color-mix(in srgb, var(--el-color-primary, currentColor) 35%, transparent);
   outline-offset: -1px;
-  opacity: 0.45;
-  animation: translation-outline-pulse 1.8s ease-in-out infinite alternate;
+
+  &::after {
+    @apply absolute inset-y-0 left-0 w-1/4;
+
+    content: '';
+    background: linear-gradient(
+      100deg,
+      transparent 8%,
+      color-mix(in srgb, var(--el-color-primary, currentColor) 13%, transparent)
+        40%,
+      rgb(255 255 255 / 22%) 55%,
+      transparent 92%
+    );
+    animation: translation-sweep 1.9s linear infinite;
+  }
 
   @media (prefers-reduced-motion: reduce) {
-    animation: none;
+    &::after {
+      display: none;
+    }
   }
 }
 
-@keyframes translation-outline-pulse {
+@keyframes translation-sweep {
   from {
-    opacity: 0.3;
+    transform: translateX(-100%);
   }
 
   to {
-    opacity: 0.7;
+    transform: translateX(400%);
   }
 }
 
+.translation-text-layer,
 .source-text-layer {
   @apply absolute z-[3] overflow-hidden cursor-text select-text;
 
   contain: layout paint;
+}
 
+.source-text-layer {
   span {
     @apply absolute block w-max origin-top-left whitespace-pre select-text text-transparent;
   }
@@ -1004,6 +1016,10 @@ onUnmounted(() => {
     color: transparent;
     background: color-mix(in srgb, var(--el-color-primary) 38%, transparent);
   }
+}
+
+.translation-text-layer span {
+  @apply absolute block overflow-hidden whitespace-pre select-text;
 }
 
 .drawing-canvas {
@@ -1023,6 +1039,23 @@ onUnmounted(() => {
 
 .toolbar {
   @apply absolute z-10;
+
+  width: max-content;
+  max-width: calc(100% - 20px);
+  max-height: 100%;
+}
+
+.toolbar-scroll {
+  @apply overflow-x-hidden overflow-y-auto;
+
+  overscroll-behavior: contain;
+}
+
+.translation-feedback {
+  @apply flex max-w-full flex-wrap items-center gap-1.5 text-xs;
+
+  color: var(--el-color-danger);
+  overflow-wrap: anywhere;
 }
 
 .capture-feedback {
@@ -1035,10 +1068,6 @@ onUnmounted(() => {
 
   button {
     @apply rounded-md px-2 py-1 text-xs hover:bg-panel-hover-bg focus-visible:outline;
-  }
-
-  .reading-text {
-    @apply mt-1.5 max-h-[24vh] overflow-auto whitespace-pre-wrap select-text;
   }
 }
 

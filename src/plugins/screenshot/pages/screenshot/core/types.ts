@@ -1,4 +1,5 @@
-import type { PageRegion } from '../../../utils/ocrPageLayout';
+import type { TranslationParagraph } from './OcrLayoutReflow';
+import type { TranslationPreview } from './translationPreview';
 
 // 核心类型定义
 export interface Point {
@@ -77,26 +78,16 @@ export interface OcrTextBlock {
   isCodeBlock?: boolean;
 }
 
-// AI 翻译加载阶段，用于展示分步进度提示
-export type AiTranslationLoadingStage = 'starting-service' | 'translating';
-
 export interface TranslationOverlay {
   /** Original OCR boxes, relative to the selection in CSS pixels. */
   sourceBlocks?: OcrTextBlock[];
-  paragraphBlocks?: import('./OcrLayoutReflow').ParagraphBlock[];
+  paragraphs?: (TranslationParagraph & {
+    preview?: TranslationPreview | null;
+  })[];
   isVisible: boolean;
   isLoading: boolean;
-  /** AI 翻译（local-ai）的加载阶段：starting-service=启动模型服务, translating=正在翻译 */
-  loadingStage?: AiTranslationLoadingStage;
   errorMessage?: string;
-  readingText?: string;
-  pageMargins?: Partial<Record<Exclude<PageRegion, 'article'>, string>>;
-  unpositionedParagraphs?: import('./OcrLayoutReflow').TranslationParagraph[];
   partialFailureCount?: number;
-  completed?: number;
-  total?: number;
-  sourceLanguage: string;
-  targetLanguage: string;
   engine: 'google' | 'bing' | 'offline' | 'local-ai';
 }
 

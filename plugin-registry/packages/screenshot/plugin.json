@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "screenshot",
-  "version": "2.0.75",
+  "version": "2.0.76",
   "kind": "local",
   "name": {
     "i18nKey": "plugins.screenshot.name",
@@ -41,10 +41,10 @@
   "entry": {
     "frontend": "dist/frontend.js",
     "styles": [
-      "dist/assets/runtime-entry-C_QPtzVK.css"
+      "dist/assets/runtime-entry-DQogPu74.css"
     ]
   },
   "minAppVersion": "2.2.20",
   "repository": "https://github.com/GigaPuddings/snippets-code-plugin-screenshot",
-  "releaseUrl": "https://github.com/GigaPuddings/snippets-code-plugin-screenshot/releases/tag/2.0.75"
+  "releaseUrl": "https://github.com/GigaPuddings/snippets-code-plugin-screenshot/releases/tag/2.0.76"
 }

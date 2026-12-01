@@ -1,12 +1,11 @@
 import type { OcrTextBlock, Rect } from './types';
 import { isOcrCodeLine } from '../../../utils/ocrCode';
-import type { PageRegion } from '../../../utils/ocrPageLayout';
 
 export interface TranslationParagraph {
-  pageRegion?: PageRegion;
   text: string;
   blocks: OcrTextBlock[];
   translatedText?: string;
+  translatedCells?: string[];
   translationStatus?: 'pending' | 'translated' | 'original' | 'failed';
   translationError?: string;
   isCodeBlock?: boolean;
@@ -72,9 +71,9 @@ const END_PUNCTUATION = /[.!?。！？；;：:][)"'”’】）\]]*$/;
 const CJK_CHAR = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
 const ASCII_WORD_EDGE = /[A-Za-z0-9]/;
 const LIST_ITEM_START =
-  /^\s*(?:(?:[-*+•·●○■□▪▫◆◇]|[▶▷►▸▹→]\s*(?:[·•]\s*)?)\s+|\d+[.)、）]\s*|[a-zA-Z][.)]\s+)/;
+  /^\s*(?:(?:[-*+•·●○■□▪▫◆◇]|[▶▷►▸▹→]\s*(?:[·•]\s*)?)\s+|\d+[.)、）](?!\d)\s*|[a-zA-Z][.)]\s+)/;
 const INLINE_LIST_ITEM_START =
-  /(?:^|\s)(?:(?:[-*+•·●○■□▪▫◆◇]|[▶▷►▸▹→]\s*[·•])\s+|\d+[.)、）]\s*|[a-zA-Z][.)]\s+)/g;
+  /(?:^|\s)(?:(?:[-*+•·●○■□▪▫◆◇]|[▶▷►▸▹→]\s*[·•])\s+|\d+[.)、）](?!\d)\s*|[a-zA-Z][.)]\s+)/g;
 
 export function reflowOcrBlocks(
   blocks: OcrTextBlock[],
@@ -857,36 +856,14 @@ function splitStructuredParagraph(
   }
 
   const sourceLines = buildLines(paragraph.blocks, averageLineHeight);
-  const canUseSourceLineGeometry = sourceLines.length === segments.length;
-
-  return segments.map((text, index) => {
-    const sourceLine = canUseSourceLineGeometry ? sourceLines[index] : null;
-    const bbox =
-      sourceLine?.bbox ||
-      splitRectVertically(paragraph.bbox, index, segments.length);
-    const blocks = sourceLine?.blocks || [
-      createSyntheticBlockFromParagraph(paragraph, text, bbox, index)
-    ];
-
-    return {
-      ...paragraph,
-      text,
-      blocks,
-      bbox,
-      isCodeBlock: Boolean(blocks.some((block) => isOcrCodeLine(block.text))),
-      isStructuredBlock: paragraph.isStructuredBlock,
-      fontSize: average(
-        blocks.map((block) =>
-          positiveNumber(
-            block.fontSize,
-            paragraph.fontSize || averageLineHeight
-          )
-        )
-      ),
-      lineHeight: average(blocks.map((block) => getBlockLineHeight(block))),
-      angle: average(blocks.map((block) => block.angle || 0))
-    };
-  });
+  // A textual segment only becomes a separate overlay if an OCR line has its
+  // geometry. In a flattened list keep the full line and its original box.
+  if (
+    sourceLines.length !== segments.length ||
+    sourceLines.some((line, index) => line.text !== segments[index])
+  )
+    return [paragraph];
+  return sourceLines.map(createParagraphFromLine);
 }
 
 function getStructuredTextSegments(text: string): string[] {
@@ -920,6 +897,7 @@ function splitInlineListItems(text: string): string[] {
   if (starts.length <= 1) {
     return [trimmed];
   }
+  if (starts[0] !== 0) starts.unshift(0);
 
   return starts
     .map((start, index) => {
@@ -943,41 +921,6 @@ function splitListItemHeadingTail(text: string): string[] {
   }
 
   return [match[1].trim(), match[2].trim()];
-}
-
-function splitRectVertically(rect: Rect, index: number, total: number): Rect {
-  const height = rect.height / Math.max(total, 1);
-  return {
-    x: rect.x,
-    y: rect.y + height * index,
-    width: rect.width,
-    height
-  };
-}
-
-function createSyntheticBlockFromParagraph(
-  paragraph: ParagraphBlock,
-  text: string,
-  bbox: Rect,
-  index: number
-): OcrTextBlock {
-  const source =
-    paragraph.blocks[Math.min(index, Math.max(paragraph.blocks.length - 1, 0))];
-  return {
-    ...(source || {
-      fontSize: paragraph.fontSize || bbox.height,
-      lineHeight: paragraph.lineHeight || bbox.height,
-      angle: paragraph.angle || 0
-    }),
-    text,
-    x: bbox.x,
-    y: bbox.y,
-    width: bbox.width,
-    height: bbox.height,
-    fontSize: source?.fontSize || paragraph.fontSize || bbox.height,
-    lineHeight: source?.lineHeight || paragraph.lineHeight || bbox.height,
-    angle: source?.angle || paragraph.angle || 0
-  };
 }
 
 function isLikelyShortHeadingText(text: string): boolean {

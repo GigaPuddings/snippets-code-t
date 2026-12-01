@@ -32,10 +32,17 @@ async function translateLocalText(
   source: string,
   from: ScreenshotLanguage,
   to: ScreenshotLanguage,
-  signal: AbortSignal
+  signal: AbortSignal,
+  nearbyText: string
 ): Promise<string> {
   const options = { providerId: LOCAL_AI_PROVIDER_ID };
   const direction = languageNames[from] + ' → ' + languageNames[to];
+  const useProgrammingTerms =
+    from === 'en' &&
+    to === 'zh' &&
+    /\b(?:JavaScript|TypeScript|programming language|ECMAScript)\b/i.test(
+      source + ' ' + nearbyText
+    );
   for (let attempt = 0; attempt < 2; attempt++) {
     signal.throwIfAborted();
     const requestId = createAiChatStreamRequestId();
@@ -54,7 +61,11 @@ async function translateLocalText(
               role: 'system',
               content:
                 'Translate the supplied text. Preserve names, identifiers, numbers, numbered ⟦…⟧ placeholders and line breaks. ' +
-                'Return only the translation in the requested target language.'
+                'Use nearby text only to resolve meaning and keep terminology consistent. ' +
+                'Return only the translation of the source text in the requested target language.' +
+                (useProgrammingTerms
+                  ? ' For programming syntax, translate statement as 语句, declaration as 声明, and expression as 表达式.'
+                  : '')
             },
             {
               role: 'user',
@@ -64,7 +75,10 @@ async function translateLocalText(
                 (attempt
                   ? 'Translate all prose into the target language.\n'
                   : '') +
-                '\n' +
+                (nearbyText
+                  ? '\nNearby text (context only):\n' + nearbyText + '\n'
+                  : '') +
+                '\nSource text:\n' +
                 source
             }
           ]
@@ -131,16 +145,37 @@ function echoesSource(result: string, source: string): boolean {
   return output === input || (input.length >= 32 && output.includes(input));
 }
 
+function getNearbyText(
+  paragraphs: TranslationParagraph[],
+  index: number
+): string {
+  return [index - 1, index + 1]
+    .flatMap((neighborIndex) => {
+      const neighbor = paragraphs[neighborIndex];
+      if (!neighbor || neighbor.isCodeBlock || neighbor.isStructuredBlock)
+        return [];
+      const earlier = paragraphs[Math.min(index, neighborIndex)].blocks.at(-1);
+      const later = paragraphs[Math.max(index, neighborIndex)].blocks[0];
+      if (!earlier || !later) return [];
+      const gap = later.y - (earlier.y + earlier.height);
+      const height = Math.max(earlier.height, later.height);
+      const aligned = Math.abs(earlier.x - later.x) <= height * 1.5;
+      if (!aligned || gap < -height * 0.3 || gap > height * 2.5) return [];
+      return [neighbor.text.slice(0, 160)];
+    })
+    .join('\n');
+}
+
 export async function translateParagraphs(
   paragraphs: TranslationParagraph[],
   engine: TranslationOverlay['engine'],
   target: ScreenshotTranslationTarget,
   offlineActivated: boolean,
   signal: AbortSignal,
-  onProgress: () => void
+  onProgress?: () => void
 ): Promise<void> {
-  const queue = paragraphs.filter(
-    (paragraph) => paragraph.translationStatus === 'pending'
+  const queue = paragraphs.flatMap((paragraph, index) =>
+    paragraph.translationStatus === 'pending' ? [{ paragraph, index }] : []
   );
   const offline =
     engine === 'offline' ? await LazyLoader.loadOfflineTranslator() : undefined;
@@ -154,7 +189,10 @@ export async function translateParagraphs(
     await offline.warmupOfflineTranslator();
   }
 
-  const translate = async (source: string): Promise<string> => {
+  const translate = async (
+    source: string,
+    nearbyText = ''
+  ): Promise<string> => {
     signal.throwIfAborted();
     const from = detectTranslationLanguage(source);
     if (
@@ -175,7 +213,7 @@ export async function translateParagraphs(
     return translateWithInlineCode(source, async (text) => {
       signal.throwIfAborted();
       if (engine === 'local-ai')
-        return translateLocalText(text, from, to, signal);
+        return translateLocalText(text, from, to, signal, nearbyText);
       const result = offline
         ? await offline.translateOffline(text)
         : await invoke<string>('translate_text', { text, from, to, engine });
@@ -192,7 +230,7 @@ export async function translateParagraphs(
   let next = 0;
   async function worker() {
     while (next < queue.length && !signal.aborted) {
-      const paragraph = queue[next++];
+      const { paragraph, index } = queue[next++];
       try {
         if (paragraph.isStructuredBlock) {
           const results: string[] = [];
@@ -204,11 +242,15 @@ export async function translateParagraphs(
             results.push(parts.join(''));
           }
           signal.throwIfAborted();
+          paragraph.translatedCells = results;
           paragraph.translatedText = results.join(' ');
         } else {
           paragraph.translatedText = paragraph.isCodeBlock
             ? paragraph.text
-            : await translate(paragraph.text);
+            : await translate(
+                paragraph.text,
+                engine === 'local-ai' ? getNearbyText(paragraphs, index) : ''
+              );
         }
         signal.throwIfAborted();
         paragraph.translationStatus =
@@ -221,7 +263,7 @@ export async function translateParagraphs(
         paragraph.translationError =
           error instanceof Error ? error.message : String(error);
       }
-      onProgress();
+      onProgress?.();
     }
   }
   const cancel = () => offline?.cancelOfflineTranslation();

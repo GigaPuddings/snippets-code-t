@@ -5,6 +5,16 @@
       role="toolbar"
       :aria-label="t('screenshot.commands')"
     >
+      <template v-if="draggableEdges">
+        <span
+          v-for="edge in dragEdges"
+          :key="edge"
+          :class="'drag-edge-' + edge"
+          class="toolbar-drag-edge"
+          data-toolbar-drag-edge
+          aria-hidden="true"
+        ></span>
+      </template>
       <div class="tool-section">
         <button
           class="tool-btn"
@@ -42,10 +52,11 @@
         </button>
         <button
           class="tool-btn"
-          :class="{ active: showTranslateEngine }"
-          :aria-pressed="showTranslateEngine"
+          :class="{ active: translationActive }"
+          :aria-pressed="translationActive"
           :disabled="busy"
-          :title="t('screenshot.translate')"
+          :title="translationActionLabel"
+          :aria-label="translationActionLabel"
           @click="onToolSelect(ToolType.Translate)"
         >
           <Translate width="18" height="18" />
@@ -114,7 +125,11 @@
       </div>
     </div>
     <!-- 第二个面板：样式设置区域 -->
-    <div v-if="showStyleSettings" class="toolbar-panel second-panel">
+    <div
+      v-if="showStyleSettings"
+      class="toolbar-panel second-panel"
+      :class="{ 'translation-options': showTranslateEngine }"
+    >
       <div class="style-section">
         <div v-if="showSelectionCornerRadius" class="style-group opacity-group">
           <span class="style-label">{{ t('screenshot.cornerRadius') }}</span>
@@ -303,22 +318,20 @@
               </option>
             </select>
           </label>
-          <button
-            class="engine-btn label-btn"
-            :disabled="translationLoading"
-            @click="emit('translate')"
-          >
+          <button class="engine-btn label-btn" @click="emit('translate')">
             {{ t('screenshot.translate') }}
           </button>
         </template>
       </div>
+      <slot v-if="showTranslateEngine" name="translation-feedback"></slot>
     </div>
+    <slot v-if="!showTranslateEngine" name="translation-feedback"></slot>
     <slot></slot>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
+import { computed, ref } from 'vue';
 import { ToolType } from '../core/types';
 import MoveOne from '~icons/lucide/mouse-pointer-2';
 import RectangleOne from '~icons/lucide/rectangle-horizontal';
@@ -356,12 +369,16 @@ const modifier = navigator.platform.toLowerCase().includes('mac')
   : 'Ctrl';
 const targets = ['auto', 'zh', 'en', 'ja', 'ko'] as const;
 const maskModes = ['pixelate', 'solid'] as const;
+const dragEdges = ['top', 'bottom', 'left', 'right'] as const;
 
 interface Props {
   currentTool: ToolType;
   busy: boolean;
   currentMosaicMode: 'solid' | 'pixelate';
-  translationLoading: boolean;
+  translationActionLabel: string;
+  translationOriginalVisible: boolean;
+  showTranslationOptions: boolean;
+  draggableEdges: boolean;
   targetPreference: ScreenshotTranslationTarget;
   currentColor: string;
   currentLineWidth: number;
@@ -507,7 +524,8 @@ const showStyleSettings = computed(
   () =>
     ![ToolType.Ocr, ToolType.Pin, ToolType.ColorPicker].includes(
       props.currentTool
-    )
+    ) &&
+    (props.currentTool !== ToolType.Translate || props.showTranslationOptions)
 );
 const showSelectionCornerRadius = computed(
   () => props.currentTool === ToolType.Select
@@ -556,7 +574,12 @@ const showTextSize = computed(
 const showMosaicSize = computed(() => props.currentTool === ToolType.Mosaic);
 
 const showTranslateEngine = computed(
-  () => props.currentTool === ToolType.Translate
+  () => props.currentTool === ToolType.Translate && props.showTranslationOptions
+);
+const translationActive = computed(
+  () =>
+    props.currentTool === ToolType.Translate &&
+    !props.translationOriginalVisible
 );
 
 // 事件处理函数
@@ -595,28 +618,7 @@ const onCustomColorChange = (event: Event) => {
   }
 };
 
-const getToolbarSize = () => {
-  const rect = toolbarContainerRef.value?.getBoundingClientRect();
-  return {
-    width: rect?.width ?? 590,
-    height: rect?.height ?? 50
-  };
-};
-
-let observer: ResizeObserver | undefined;
-
-onMounted(() => {
-  observer = new ResizeObserver(() =>
-    window.dispatchEvent(
-      new CustomEvent('screenshot-toolbar-resize', { detail: getToolbarSize() })
-    )
-  );
-  if (toolbarContainerRef.value) observer.observe(toolbarContainerRef.value);
-});
-onBeforeUnmount(() => {
-  observer?.disconnect();
-});
-defineExpose({ getToolbarSize });
+defineExpose({ toolbarContainerRef });
 </script>
 
 <style scoped lang="scss">
@@ -635,15 +637,14 @@ defineExpose({ getToolbarSize });
   );
 
   .toolbar-panel {
-    @apply flex items-center border border-ui;
+    @apply box-border flex max-w-full shrink-0 items-center border border-ui;
 
-    max-width: calc(100vw - 20px);
     background: var(--settings-surface);
     border-radius: var(--workspace-panel-radius);
     box-shadow: var(--chat-shadow-overlay);
 
     &.first-panel {
-      @apply flex-wrap gap-y-1 px-2 py-[5px];
+      @apply relative flex-wrap gap-y-1 px-2 py-[5px];
 
       width: max-content;
     }
@@ -652,6 +653,56 @@ defineExpose({ getToolbarSize });
       @apply min-h-[44px] overflow-x-auto overflow-y-hidden px-2.5 py-1.5;
 
       width: fit-content;
+    }
+
+    &.translation-options {
+      @apply flex-col items-start justify-center gap-1.5;
+    }
+  }
+
+  .toolbar-drag-edge {
+    @apply absolute z-[1] cursor-grab touch-none;
+
+    &.drag-edge-top {
+      @apply inset-x-0 top-0 h-[5px];
+    }
+
+    &.drag-edge-bottom {
+      @apply inset-x-0 bottom-0 h-[5px];
+    }
+
+    &.drag-edge-left {
+      @apply inset-y-0 left-0 w-2;
+    }
+
+    &.drag-edge-right {
+      @apply inset-y-0 right-0 w-2;
+    }
+
+    @media (pointer: coarse) {
+      &.drag-edge-top {
+        @apply -top-2 h-[13px];
+      }
+
+      &.drag-edge-bottom {
+        @apply -bottom-2 h-[13px];
+      }
+
+      &.drag-edge-left {
+        @apply -left-2 w-4;
+      }
+
+      &.drag-edge-right {
+        @apply -right-2 w-4;
+      }
+    }
+  }
+
+  &.toolbar-dragging {
+    &,
+    .toolbar-drag-edge,
+    button {
+      cursor: grabbing;
     }
   }
 

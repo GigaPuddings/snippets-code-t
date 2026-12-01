@@ -1,9 +1,8 @@
-const regionSelector = '.source-text-layer, .reading-text';
+const regionSelector = '.source-text-layer, .translation-text-layer';
 
 function textRegion(node: Node | null): HTMLElement | null {
   const element = node instanceof Element ? node : node?.parentElement;
-  const region = element?.closest<HTMLElement>(regionSelector);
-  return region && !region.closest('details:not([open])') ? region : null;
+  return element?.closest<HTMLElement>(regionSelector) ?? null;
 }
 
 function isTextEditor(target: EventTarget | null): boolean {
@@ -23,7 +22,9 @@ export function selectTranslationText(
   if (!selection) return;
   const target = event.target instanceof Node ? event.target : null;
   const region =
-    textRegion(target) || textRegion(selection.anchorNode) || fallback;
+    textRegion(target) ||
+    textRegion(selection.anchorNode) ||
+    textRegion(fallback ?? null);
   if (!region) return;
   region.focus({ preventScroll: true });
   selection.selectAllChildren(region);
@@ -55,11 +56,9 @@ export function copyTranslationText(
   const range = selection.getRangeAt(0);
   if (!region || !range.intersectsNode(region)) return;
   // Positioned OCR spans have no DOM newline between them. Preserve their reading order.
-  const text = region.matches('.source-text-layer')
-    ? Array.from(region.children, (line) => selectedText(range, line))
-        .filter(Boolean)
-        .join('\n')
-    : selectedText(range, region);
+  const text = Array.from(region.children, (line) => selectedText(range, line))
+    .filter(Boolean)
+    .join(region.matches('.translation-text-layer') ? '\n\n' : '\n');
   event.clipboardData.setData('text/plain', text);
   event.preventDefault();
 }
