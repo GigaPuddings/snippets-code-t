@@ -24,6 +24,7 @@ import {
   SelectionCandidate
 } from './types';
 import { invoke } from '@tauri-apps/api/core';
+import { currentMonitor } from '@tauri-apps/api/window';
 import { logger } from '@/utils/logger';
 import i18n from '@/i18n';
 import {
@@ -34,8 +35,12 @@ import { getPinWindowBounds } from '@/plugins/screenshot/utils/pinWindow';
 import { recognizeImageWithLocalAi } from '../../../utils/aiOcr';
 import { transcriptSections } from '../../../utils/ocrTranscript';
 import {
+  groupPageColumns,
+  type PageColumn
+} from '../../../utils/ocrPageLayout';
+import {
   sortOcrTextBlocksByReadingOrder,
-  type OcrResult
+  type PageOcrResult
 } from '../../../utils/ocr';
 import { detectTranslationLanguage } from '@/utils/text';
 import {
@@ -2515,51 +2520,54 @@ export class ScreenshotManager {
         mode === 'ocr' ? 'recognition' : 'image'
       ).toDataURL('image/png');
 
-      // 获取窗口信息进行坐标转换
-      const windowInfo = (await invoke('get_window_info')) as {
-        x: number;
-        y: number;
-        scale: number;
-      };
+      const [windowInfo, monitor] = await Promise.all([
+        invoke<{ x: number; y: number; scale: number }>('get_window_info'),
+        mode === 'ocr' ? currentMonitor().catch(() => null) : null
+      ]);
       const scale = windowInfo?.scale || 1;
 
       // 计算实际屏幕坐标（用于贴图窗口定位）
       const screenX = Math.round(windowInfo.x + x * scale);
-      const screenY = Math.round(windowInfo.y + y * scale);
       const screenWidth = Math.round(width * scale);
       const screenHeight = Math.round(height * scale);
-      const screenRight = Math.round(windowInfo.x + window.innerWidth * scale);
-      const screenBottom = Math.round(
-        windowInfo.y + window.innerHeight * scale
-      );
       const screen = {
         x: windowInfo.x,
         y: windowInfo.y,
-        width: screenRight - windowInfo.x,
-        height: screenBottom - windowInfo.y
+        width: Math.round(window.innerWidth * scale),
+        height: Math.round(window.innerHeight * scale)
       };
       let windowBounds: Rect;
       if (mode === 'pin') {
+        const screenY = Math.round(windowInfo.y + y * scale);
         windowBounds = getPinWindowBounds(
           { x: screenX, y: screenY, width: screenWidth, height: screenHeight },
           screen,
           scale
         );
       } else {
+        const workArea = monitor?.workArea;
+        const area = workArea
+          ? {
+              x: workArea.position.x,
+              y: workArea.position.y,
+              width: workArea.size.width,
+              height: workArea.size.height
+            }
+          : screen;
         const width = Math.min(
           Math.max(screenWidth, Math.round(760 * scale)),
-          screen.width
+          area.width
         );
         const height = Math.min(
           Math.max(screenHeight, Math.round(520 * scale)),
-          screen.height
+          area.height
         );
         const expandedX = Math.round(
           screenX - Math.max(0, width - screenWidth) / 2
         );
         windowBounds = {
-          x: Math.max(screen.x, Math.min(expandedX, screenRight - width)),
-          y: Math.max(screen.y, Math.min(screenY, screenBottom - height)),
+          x: Math.max(area.x, Math.min(expandedX, area.x + area.width - width)),
+          y: area.y + Math.round((area.height - height) / 2),
           width,
           height
         };
@@ -2696,11 +2704,11 @@ export class ScreenshotManager {
       await requireScreenshotPlugin(local ? 'local-ai' : 'translation');
       signal.throwIfAborted();
 
-      let result: Pick<OcrResult, 'blocks' | 'full_text'>;
+      let result: PageOcrResult;
       try {
-        const { recognizeFromCanvas } = await LazyLoader.loadOCR();
+        const { recognizePageFromCanvas } = await LazyLoader.loadOCR();
         signal.throwIfAborted();
-        result = await recognizeFromCanvas(canvas, signal);
+        result = await recognizePageFromCanvas(canvas, signal);
       } catch (error) {
         signal.throwIfAborted();
         if (!local) throw error;
@@ -2720,13 +2728,22 @@ export class ScreenshotManager {
       const positioned = result.blocks.filter(
         (block) => block.width > 0 && block.height > 0
       );
-      overlay.sourceBlocks = sortOcrTextBlocksByReadingOrder(positioned).map(
-        (block) => this.toDisplayBlock(block, dpr)
-      );
+      const columns: PageColumn[] = result.region
+        ? groupPageColumns(positioned, result.region)
+        : [{ name: 'article', blocks: positioned }];
+      overlay.sourceBlocks = columns
+        .flatMap((column) => sortOcrTextBlocksByReadingOrder(column.blocks))
+        .map((block) => this.toDisplayBlock(block, dpr));
       // Preserve the full transcript if only some of its lines have reliable boxes.
-      const paragraphs = reflowOcrBlocks(
-        positioned.length === result.blocks.length ? positioned : []
-      );
+      const paragraphs =
+        positioned.length === result.blocks.length
+          ? columns.flatMap(({ name, blocks }) =>
+              reflowOcrBlocks(
+                blocks,
+                name === 'article' ? {} : { mode: 'rows' }
+              ).map((paragraph) => ({ ...paragraph, pageRegion: name }))
+            )
+          : [];
       if (paragraphs.length) {
         overlay.paragraphBlocks = paragraphs;
       } else if (result.full_text.trim()) {
@@ -2774,16 +2791,29 @@ export class ScreenshotManager {
     if (!paragraphs) return;
     const publish = () => {
       if (signal.aborted) return;
-      overlay.completed = paragraphs.filter(
+      const completed = paragraphs.filter(
         (p) => p.translationStatus !== 'pending'
-      ).length;
-      overlay.partialFailureCount = paragraphs.filter(
+      );
+      overlay.completed = completed.length;
+      overlay.partialFailureCount = completed.filter(
         (p) => p.translationStatus === 'failed'
       ).length;
-      overlay.readingText = paragraphs
-        .filter((p) => p.translationStatus !== 'pending')
+      const readable = completed.filter(
+        (p) => p.translationStatus !== 'failed'
+      );
+      overlay.readingText = readable
+        .filter((p) => !p.pageRegion || p.pageRegion === 'article')
         .map((p) => p.translatedText ?? p.text)
         .join('\n\n');
+      const margins: TranslationOverlay['pageMargins'] = {};
+      for (const { pageRegion, translatedText, text } of readable) {
+        if (!pageRegion || pageRegion === 'article') continue;
+        const line = translatedText ?? text;
+        margins[pageRegion] = margins[pageRegion]
+          ? margins[pageRegion] + '\n' + line
+          : line;
+      }
+      overlay.pageMargins = margins;
       if (overlay.partialFailureCount === paragraphs.length)
         overlay.errorMessage = paragraphs[0].translationError;
       this.notifyTranslationChange();
@@ -3007,6 +3037,7 @@ export class ScreenshotManager {
     this.translationOverlay.paragraphBlocks = [];
     this.translationOverlay.unpositionedParagraphs = undefined;
     this.translationOverlay.readingText = undefined;
+    this.translationOverlay.pageMargins = undefined;
     this.translationOverlay.isVisible = false;
     this.translationOverlay.isLoading = false;
 

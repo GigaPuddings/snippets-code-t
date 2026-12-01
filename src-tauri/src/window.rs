@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
+mod screenshot_keyboard;
+use screenshot_keyboard::ScreenshotKeyboard;
+
 // 用于跟踪 config 窗口是否已添加关闭清理监听器
 static CONFIG_CLEANUP_REGISTERED: LazyLock<Mutex<bool>> = LazyLock::new(|| Mutex::new(false));
 
@@ -62,9 +65,22 @@ static WINDOW_READY_STATES: LazyLock<Mutex<HashMap<String, WindowReadyState>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static WINDOW_READY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-// 启动过渡耗时统计起点（loading 显示时记录）
-static STARTUP_TRANSITION_STARTED_AT: LazyLock<Mutex<Option<Instant>>> =
-    LazyLock::new(|| Mutex::new(None));
+enum StartupTransition {
+    Pending,
+    Active(Instant),
+    Finished,
+}
+
+impl StartupTransition {
+    fn finish(&mut self) -> Option<Instant> {
+        match std::mem::replace(self, Self::Finished) {
+            Self::Active(started_at) => Some(started_at),
+            Self::Pending | Self::Finished => None,
+        }
+    }
+}
+
+static STARTUP_TRANSITION: Mutex<StartupTransition> = Mutex::new(StartupTransition::Pending);
 static CONFIG_STARTUP_FAILED: AtomicBool = AtomicBool::new(false);
 
 fn take_timed_out_window(
@@ -83,9 +99,19 @@ fn take_timed_out_window(
 }
 
 fn report_config_startup_failure(app: &AppHandle) {
-    CONFIG_STARTUP_FAILED.store(true, Ordering::Release);
-    show_loading_window();
-    let _ = app.emit("config-startup-failed", ());
+    let Some(loading) = app.get_webview_window("loading") else {
+        return;
+    };
+    {
+        let Ok(transition) = STARTUP_TRANSITION.lock() else {
+            return;
+        };
+        if !matches!(*transition, StartupTransition::Active(_)) {
+            return;
+        }
+        CONFIG_STARTUP_FAILED.store(true, Ordering::Release);
+    }
+    let _ = loading.emit("config-startup-failed", ());
 }
 
 #[tauri::command]
@@ -447,6 +473,18 @@ pub struct MonitorInfo {
 static SCREENSHOT_OPEN_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
 static SCREENSHOT_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+struct ScreenshotSession {
+    _open_guard: tokio::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for ScreenshotSession {
+    fn drop(&mut self) {
+        SCREENSHOT_GENERATION.fetch_add(1, Ordering::AcqRel);
+        clear_screenshot_resource_caches();
+    }
+}
+
 // A cold production WebView still needs to initialize the plugin store and
 // parse the screenshot runtime. Keep the timeout bounded, but do not destroy
 // a healthy window during startup or immediately after an application update.
@@ -1431,16 +1469,8 @@ fn defer_window_show(
         return Ok(false);
     };
     if needs_preload {
-        if window.label() == "config" {
-            show_loading_window();
-        }
         position_window_outside_visible_desktop(window)?;
         window.show().map_err(|e| e.to_string())?;
-        if window.label() == "config" {
-            if let Some(loading) = APP.get().and_then(|app| app.get_webview_window("loading")) {
-                let _ = loading.set_focus();
-            }
-        }
         // ready 可能在移动过程中到达。检查后恢复位置，避免已就绪窗口留在屏幕外。
         if window_is_ready(window.label()) {
             let position = WINDOW_READY_STATES
@@ -1460,11 +1490,9 @@ fn defer_window_show(
 
 // 启动阶段：先显示 loading，在屏幕外预加载 config，待 config_ready 再切换
 pub async fn open_config_with_loading_transition() {
-    CONFIG_STARTUP_FAILED.store(false, Ordering::Release);
-    WindowManager::close_search_window_if_visible();
     {
-        let mut started = match STARTUP_TRANSITION_STARTED_AT.lock() {
-            Ok(started) => started,
+        let mut transition = match STARTUP_TRANSITION.lock() {
+            Ok(transition) => transition,
             Err(e) => {
                 error!(
                     "open_config_with_loading_transition: 启动计时状态锁定失败: {}",
@@ -1473,13 +1501,25 @@ pub async fn open_config_with_loading_transition() {
                 return;
             }
         };
-        *started = Some(Instant::now());
+        if matches!(*transition, StartupTransition::Finished) {
+            return;
+        }
+        *transition = StartupTransition::Active(Instant::now());
+        CONFIG_STARTUP_FAILED.store(false, Ordering::Release);
     }
+    WindowManager::close_search_window_if_visible();
     show_loading_window();
+    if !startup_transition_is_active() {
+        close_and_destroy_loading_window();
+        return;
+    }
     info!("[StartupTransition] loading shown");
     // 更新安装器自动拉起时 WebView2 仍可能处于上一进程的收尾阶段。
     // 先让 loading WebView 完成创建和首帧渲染，再预加载 config WebView。
     tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+    if !startup_transition_is_active() {
+        return;
+    }
 
     let spec = WindowSpec {
         label: "config",
@@ -1499,10 +1539,10 @@ pub async fn open_config_with_loading_transition() {
         &spec,
         WindowShowBehavior::AlwaysShow,
         Some(Box::new(|_| {
-            if let Some(started_at) = STARTUP_TRANSITION_STARTED_AT
+            if let Some(started_at) = STARTUP_TRANSITION
                 .lock()
                 .ok()
-                .and_then(|mut started| started.take())
+                .and_then(|mut transition| transition.finish())
             {
                 info!(
                     "[StartupTransition] config ready -> switch to config (loading_to_ready={}ms)",
@@ -1524,6 +1564,11 @@ pub async fn open_config_with_loading_transition() {
         }
     };
     ensure_config_cleanup_listener(&window);
+    if !window_is_ready("config") && startup_transition_is_active() {
+        if let Some(loading) = APP.get().and_then(|app| app.get_webview_window("loading")) {
+            let _ = loading.set_focus();
+        }
+    }
     info!("[StartupTransition] config created; waiting for first paint");
 }
 // 创建config窗口
@@ -1693,7 +1738,7 @@ fn open_dynamic_plugin_window(label: &str) -> Result<(), String> {
 }
 
 // 按需创建启动 loading 窗口
-pub fn show_loading_window() {
+fn show_loading_window() {
     let spec = WindowSpec {
         label: "loading",
         url: "/#/loading",
@@ -1710,10 +1755,19 @@ pub fn show_loading_window() {
     let _ = WindowManager::get_or_create_with_behavior(&spec, WindowShowBehavior::AlwaysShow, None);
 }
 
-fn cancel_startup_transition_for_user_action(reason: &str) {
-    let was_active = STARTUP_TRANSITION_STARTED_AT
+fn startup_transition_is_active() -> bool {
+    STARTUP_TRANSITION
         .lock()
-        .map(|mut started| started.take().is_some())
+        .is_ok_and(|transition| matches!(*transition, StartupTransition::Active(_)))
+}
+
+fn cancel_startup_transition_for_user_action(reason: &str) {
+    let was_active = STARTUP_TRANSITION
+        .lock()
+        .map(|mut transition| {
+            CONFIG_STARTUP_FAILED.store(false, Ordering::Release);
+            transition.finish().is_some()
+        })
         .unwrap_or(false);
     if was_active && window_is_ready("config") {
         if let Some(config_window) = APP.get().and_then(|app| app.get_webview_window("config")) {
@@ -1729,7 +1783,7 @@ fn cancel_startup_transition_for_user_action(reason: &str) {
 }
 
 // 关闭并销毁 loading 窗口
-pub fn close_and_destroy_loading_window() {
+fn close_and_destroy_loading_window() {
     if let Some(app) = APP.get() {
         if let Some(window) = app.get_webview_window("loading") {
             let _ = window.hide();
@@ -1744,13 +1798,16 @@ pub fn close_and_destroy_loading_window() {
 pub fn close_and_destroy_screenshot_window() -> Result<(), String> {
     let app = APP.get().ok_or("无法获取应用句柄")?;
     if let Some(window) = app.get_webview_window("screenshot") {
-        // The Destroyed handler releases the native frame and OCR jobs.
-        let _ = window.hide();
-        window
-            .destroy()
-            .map_err(|e| format!("销毁截图窗口失败: {}", e))?;
+        destroy_screenshot_overlay(&window)?;
     }
     Ok(())
+}
+
+fn destroy_screenshot_overlay(window: &WebviewWindow) -> Result<(), String> {
+    let _ = window.hide();
+    window
+        .destroy()
+        .map_err(|error| format!("销毁截图窗口失败: {error}"))
 }
 
 // 显示隐藏窗口
@@ -2570,7 +2627,7 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
 
     crate::app_config::require_plugin_enabled(&app_handle, "screenshot")?;
     // Key repeats while a capture is being opened must not queue extra captures.
-    let Ok(_open_guard) = SCREENSHOT_OPEN_LOCK.try_lock() else {
+    let Ok(open_guard) = SCREENSHOT_OPEN_LOCK.try_lock() else {
         return Ok(());
     };
     if app_handle.get_webview_window("screenshot").is_some() {
@@ -2598,6 +2655,14 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
         scale: monitor.scale_factor(),
     };
 
+    let session = ScreenshotSession {
+        _open_guard: open_guard,
+    };
+    let (keyboard, mut escape) = ScreenshotKeyboard::start().await.map_err(|error| {
+        notify_screenshot_start_failed(&app_handle, "截图键盘保护启动失败，请稍后重试。");
+        format!("截图键盘保护启动失败: {error}")
+    })?;
+
     WindowManager::prepare_search_window_for_capture();
     let generation = SCREENSHOT_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     clear_screenshot_resource_caches();
@@ -2608,22 +2673,11 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
     let capture_monitor = cached_monitor.clone();
     let capture_task =
         tokio::task::spawn_blocking(move || capture_screen_gdi_optimized(&capture_monitor));
-    let capture_result =
-        match tokio::time::timeout(tokio::time::Duration::from_secs(5), capture_task).await {
-            Ok(result) => result,
-            Err(_) => {
-                clear_screenshot_resource_caches();
-                notify_screenshot_start_failed(
-                    &app_handle,
-                    "屏幕捕获超时，已自动取消，请稍后重试。",
-                );
-                return Err("截图资源准备超时".to_string());
-            }
-        };
-
-    if SCREENSHOT_GENERATION.load(Ordering::Acquire) != generation {
-        return Ok(());
-    }
+    let capture_result = tokio::select! {
+        biased;
+        _ = &mut escape => return Ok(()),
+        result = tokio::time::timeout(Duration::from_secs(5), capture_task) => result,
+    };
 
     tokio::spawn(async move {
         match window_list_task.await {
@@ -2640,16 +2694,18 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
     });
 
     let frame = match capture_result {
-        Ok(Ok(result)) => result,
-        Ok(Err(error)) => {
-            clear_screenshot_resource_caches();
+        Ok(Ok(Ok(result))) => result,
+        Ok(Ok(Err(error))) => {
             notify_screenshot_start_failed(&app_handle, "无法读取屏幕画面，请稍后重试。");
             return Err(format!("屏幕捕获失败: {}", error));
         }
-        Err(error) => {
-            clear_screenshot_resource_caches();
+        Ok(Err(error)) => {
             notify_screenshot_start_failed(&app_handle, "屏幕捕获任务异常，请稍后重试。");
             return Err(format!("屏幕捕获任务失败: {}", error));
+        }
+        Err(_) => {
+            notify_screenshot_start_failed(&app_handle, "屏幕捕获超时，已自动取消，请稍后重试。");
+            return Err("截图资源准备超时".to_string());
         }
     };
     if let Ok(mut cached) = CACHED_MONITOR_INFO.lock() {
@@ -2701,7 +2757,6 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
         Ok(window) => window,
         Err(error) => {
             app_handle.unlisten(ready_listener_id);
-            clear_screenshot_resource_caches();
             notify_screenshot_start_failed(&app_handle, "截图窗口创建失败，请稍后重试。");
             return Err(format!("创建截图窗口失败: {}", error));
         }
@@ -2715,7 +2770,6 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
     {
         app_handle.unlisten(ready_listener_id);
         let _ = window.destroy();
-        clear_screenshot_resource_caches();
         return Err(format!("定位截图窗口失败: {}", error));
     }
 
@@ -2736,45 +2790,46 @@ pub async fn hotkey_screenshot() -> Result<(), String> {
         }
     }
 
-    let app_for_destroy = app_handle.clone();
+    let destroyed = Arc::new(tokio::sync::Notify::new());
+    let on_destroy = Arc::clone(&destroyed);
     window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed)
-            && SCREENSHOT_GENERATION
-                .compare_exchange(
-                    generation,
-                    generation.saturating_add(1),
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-        {
-            clear_screenshot_resource_caches();
-            info!(
-                "[Plugin:screenshot] window destroyed; generation={} invalidated",
-                generation
-            );
-            app_for_destroy.unlisten(ready_listener_id);
+        if matches!(event, WindowEvent::Destroyed) {
+            on_destroy.notify_one();
         }
     });
 
     tauri::async_runtime::spawn(async move {
-        let ready =
-            tokio::time::timeout(Duration::from_secs(SCREENSHOT_READY_TIMEOUT_SECS), ready_rx)
-                .await;
-        if SCREENSHOT_GENERATION.load(Ordering::Acquire) != generation {
-            return;
-        }
-        if matches!(ready, Ok(Ok(()))) {
-            if let Err(error) = window.show() {
-                warn!("[Plugin:screenshot] could not show overlay: {error}");
-            } else {
-                let _ = window.set_focus();
-                return;
+        let _session = session;
+        let startup_failure = async {
+            match tokio::time::timeout(Duration::from_secs(SCREENSHOT_READY_TIMEOUT_SECS), ready_rx)
+                .await
+            {
+                Ok(Ok(())) => {}
+                _ => return "截图窗口未能完成初始化".to_string(),
+            }
+            if let Err(error) = window.show().and_then(|()| window.set_focus()) {
+                return format!("截图窗口显示失败: {error}");
+            }
+            // Following a successful reveal, only cancellation or destruction ends the session.
+            std::future::pending().await
+        };
+        let (should_close, failure) = tokio::select! {
+            biased;
+            _ = destroyed.notified() => (false, None),
+            _ = &mut escape => (true, None),
+            failure = startup_failure => (true, Some(failure)),
+        };
+        drop(keyboard);
+        app_handle.unlisten(ready_listener_id);
+        if should_close {
+            if let Err(error) = destroy_screenshot_overlay(&window) {
+                warn!("[Plugin:screenshot] {error}");
             }
         }
-        app_handle.unlisten(ready_listener_id);
-        let _ = window.destroy();
-        notify_screenshot_start_failed(&app_handle, "截图界面启动失败，请稍后重试。");
+        if let Some(error) = failure {
+            warn!("[Plugin:screenshot] {error}");
+            notify_screenshot_start_failed(&app_handle, "截图界面启动失败，请稍后重试。");
+        }
     });
 
     Ok(())
@@ -3104,6 +3159,8 @@ pub async fn save_screenshot_to_file(
     use std::sync::Arc;
     use tokio::task;
 
+    let generation = SCREENSHOT_GENERATION.load(Ordering::Acquire);
+
     // 提取base64数据
     let base64_data = image.split(',').nth(1).unwrap_or(&image);
 
@@ -3131,21 +3188,29 @@ pub async fn save_screenshot_to_file(
         let default_filename = default_filename.clone();
         let desktop = desktop.clone();
         move || {
-            app_handle
+            if SCREENSHOT_GENERATION.load(Ordering::Acquire) != generation {
+                return None;
+            }
+            let mut dialog = app_handle
                 .dialog()
                 .file()
                 .add_filter("PNG Image", &["png"])
                 .add_filter("JPEG Image", &["jpg", "jpeg"])
                 .add_filter("All Files", &["*"])
                 .set_file_name(&default_filename)
-                .set_directory(desktop)
-                .blocking_save_file()
+                .set_directory(desktop);
+            if let Some(window) = app_handle.get_webview_window("screenshot") {
+                dialog = dialog.set_parent(&window);
+            }
+            dialog.blocking_save_file()
         }
     })
     .await
     .map_err(|e| format!("Dialog task failed: {}", e))?;
 
-    if let Some(selected_path) = selected_path {
+    if let Some(selected_path) =
+        selected_path.filter(|_| SCREENSHOT_GENERATION.load(Ordering::Acquire) == generation)
+    {
         let path = selected_path.as_path().ok_or_else(|| {
             let msg = "保存截图失败: 选择的文件路径无效".to_string();
             error!("save_screenshot_to_file: {}", msg);

@@ -14,12 +14,12 @@ import {
   type ScreenshotTranslationTarget
 } from '../../../utils/translationLanguages';
 import { LazyLoader } from './LazyLoader';
+import { isOcrCommand, translateWithInlineCode } from '../../../utils/ocrCode';
+import { modelResponseField } from '../../../utils/ocrTranscript';
 import type { TranslationParagraph } from './OcrLayoutReflow';
 import type { TranslationOverlay } from './types';
 
-const commandLine =
-  /^(?:sudo|npm|yarn|pip|git|cd|ls|cat|chmod|chown|mkdir|rm|cp|mv|curl|wget|brew|apt|yum|dnf|sh|bash|powershell|fish|pnpm|deno|bun|cargo)\s+\S+/i;
-const identifier = /^(?:--?\w[\w-]*|\w+_[\w_]+|[a-z]+[A-Z]\w*|https?:\/\/\S+)$/;
+const identifier = /^(?:--?\w[\w-]*|\w+_\w*|[a-z]+[A-Z]\w*|https?:\/\/\S+)$/;
 
 const languageNames: Record<ScreenshotLanguage, string> = {
   en: 'English',
@@ -44,6 +44,7 @@ async function translateLocalText(
     };
     signal.addEventListener('abort', cancel, { once: true });
     try {
+      let truncated = false;
       const { content } = await streamChatWithAi(
         {
           temperature: 0,
@@ -52,7 +53,7 @@ async function translateLocalText(
             {
               role: 'system',
               content:
-                'Translate the supplied text. Preserve names, identifiers, numbers and line breaks. ' +
+                'Translate the supplied text. Preserve names, identifiers, numbers, numbered ⟦…⟧ placeholders and line breaks. ' +
                 'Return only the translation in the requested target language.'
             },
             {
@@ -69,10 +70,43 @@ async function translateLocalText(
           ]
         },
         () => {},
-        { ...options, requestId, contextCollection: false }
+        {
+          ...options,
+          requestId,
+          contextCollection: false,
+          onStats: (stats) => {
+            if (stats.finishReason === 'length') truncated = true;
+          }
+        }
       );
       signal.throwIfAborted();
-      const result = content.trim();
+      if (truncated)
+        throw new Error(i18n.global.t('screenshotTool.ocrTranslationFailed'));
+      const result = (
+        modelResponseField(content, [
+          'translation',
+          'translated_text',
+          'text_content'
+        ]) ?? content
+      ).trim();
+      if (/^(?:```|\{|\[\s*\{)/.test(result)) continue;
+      // Acronyms such as CSS and product labels such as Web APIs can also
+      // be the conventional spelling in the target language.
+      if (
+        /^(?:[A-Z][a-z]+ )?[A-Z][A-Z\d]+s?$/.test(source) &&
+        (result === source || result + 's' === source)
+      )
+        return source;
+      // A model can legitimately retain a breadcrumb made of technical names.
+      // Accept an exact echo only for that shape, with a protected identifier.
+      if (
+        result === source.trim() &&
+        source.includes('⟦') &&
+        /^(?:[A-Z][\w.#-]*|⟦\d+⟧)(?:\s+[>›]\s+(?:[A-Z][\w.#-]*|⟦\d+⟧))+$/.test(
+          result
+        )
+      )
+        return result;
       const detected = detectTranslationLanguage(result);
       // Chinese translations can retain long product names in Latin script.
       const inTarget =
@@ -81,12 +115,20 @@ async function translateLocalText(
             detected !== 'ja' &&
             detected !== 'ko'
           : detected === to;
-      if (result && result !== source.trim() && inTarget) return result;
+      if (result && inTarget && !echoesSource(result, source)) return result;
     } finally {
       signal.removeEventListener('abort', cancel);
     }
   }
   throw new Error(i18n.global.t('screenshotTool.ocrTranslationFailed'));
+}
+
+function echoesSource(result: string, source: string): boolean {
+  const compact = (text: string): string =>
+    text.replace(/\s+/g, ' ').trim().toLowerCase();
+  const output = compact(result);
+  const input = compact(source);
+  return output === input || (input.length >= 32 && output.includes(input));
 }
 
 export async function translateParagraphs(
@@ -117,7 +159,7 @@ export async function translateParagraphs(
     const from = detectTranslationLanguage(source);
     if (
       !supportsScreenshotSource(from) ||
-      commandLine.test(source.trim()) ||
+      isOcrCommand(source) ||
       identifier.test(source.trim())
     )
       return source;
@@ -130,20 +172,21 @@ export async function translateParagraphs(
           : 'The offline model supports English to Chinese only.'
       );
     }
-    if (engine === 'local-ai')
-      return translateLocalText(source, from, to, signal);
-    const result = offline
-      ? await offline.translateOffline(source)
-      : await invoke<string>('translate_text', {
-          text: source,
-          from,
-          to,
-          engine
-        });
-    signal.throwIfAborted();
-    if (!result.trim())
-      throw new Error(i18n.global.t('screenshotTool.ocrTranslationFailed'));
-    return result;
+    return translateWithInlineCode(source, async (text) => {
+      signal.throwIfAborted();
+      if (engine === 'local-ai')
+        return translateLocalText(text, from, to, signal);
+      const result = offline
+        ? await offline.translateOffline(text)
+        : await invoke<string>('translate_text', { text, from, to, engine });
+      signal.throwIfAborted();
+      if (
+        !result.trim() ||
+        (text.trim().split(/\s+/).length >= 4 && echoesSource(result, text))
+      )
+        throw new Error(i18n.global.t('screenshotTool.ocrTranslationFailed'));
+      return result;
+    });
   };
 
   let next = 0;

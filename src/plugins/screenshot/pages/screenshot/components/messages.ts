@@ -27,6 +27,12 @@ export const captureMessages = {
       solid: '实心遮挡',
       maskHint: '识别和翻译时会完全遮住涂抹区域',
       reading: '译文阅读',
+      pageRegions: {
+        header: '页首文字',
+        left: '左栏文字',
+        right: '右栏文字',
+        footer: '页尾文字'
+      },
       originalTranscript: '查看识别原文',
       progress: '已处理 {done}/{total} 段',
       failedParagraphs: '{count} 段翻译失败，已保留原文',
@@ -62,6 +68,12 @@ export const captureMessages = {
       solid: 'Solid mask',
       maskHint: 'Recognition and translation fully cover brushed areas',
       reading: 'Translation reader',
+      pageRegions: {
+        header: 'Page header',
+        left: 'Left column',
+        right: 'Right column',
+        footer: 'Page footer'
+      },
       originalTranscript: 'View original transcript',
       progress: 'Processed {done}/{total} paragraphs',
       failedParagraphs: '{count} failed. Original text retained.',

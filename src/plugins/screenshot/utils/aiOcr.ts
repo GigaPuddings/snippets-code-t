@@ -19,8 +19,8 @@ const AI_OCR_SYSTEM_PROMPT = `你正在执行图片原文转写。像在 AI 聊�
 要求：
 1. 忠实保留原语言、标点、数字、大小写、标题、段落、列表、代码和表格内容，不翻译、不概括、不解释；
 2. 保留原图的换行、空行、缩进、代码标记、表格分隔符，不添加排版；
-3. 只输出图片原文，包括图片中已有的 JSON 或 Markdown，不额外添加围栏、标题或说明；
-4. 输出前重新检查图片的左、右、上、下区域，确保没有只读取标题、漏掉小字、列表项或末尾内容。`;
+3. 返回一个 JSON 对象，唯一字段 text_content 的值是完整原文字符串。将换行、引号按 JSON 规则转义。图片中已有的 JSON、Markdown 或代码围栏也是原文，照录在字符串内；
+4. 网页或软件界面按区域逐一转写：顶部菜单和面包屑、左栏、正文、右栏、底部。导航标签、目录项和按钮文字同样需要保留，每个条目或正文段落单独一行。只转写图中实际可见的文字。`;
 
 const languageHints: Record<string, string> = {
   auto: '自动判断图片文字语言',
@@ -58,6 +58,7 @@ export const recognizeImageWithLocalAi = async (
   };
   signal.addEventListener('abort', cancel, { once: true });
   try {
+    let truncated = false;
     const response = await streamChatWithAi(
       {
         temperature: 0,
@@ -68,7 +69,7 @@ export const recognizeImageWithLocalAi = async (
             content: [
               {
                 type: 'text',
-                text: `${languageHints[language] || languageHints.auto}。请完整转写这张图片中的全部文字，只输出原文。`
+                text: `${languageHints[language] || languageHints.auto}。请将全部可见文字写入 text_content 字段。`
               },
               {
                 type: 'image_url',
@@ -80,9 +81,17 @@ export const recognizeImageWithLocalAi = async (
         enableThinking: false
       },
       () => {},
-      { ...options, contextCollection: false, requestId }
+      {
+        ...options,
+        contextCollection: false,
+        requestId,
+        onStats: (stats) => {
+          if (stats.finishReason === 'length') truncated = true;
+        }
+      }
     );
     signal.throwIfAborted();
+    if (truncated) throw new Error('OCR_RECOGNITION_LOW_QUALITY');
     return {
       ...parseAiOcrResponse(response.content),
       modelName:

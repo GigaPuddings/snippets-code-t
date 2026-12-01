@@ -10,7 +10,7 @@
     ></div>
     <div
       v-if="translation?.isLoading && state.selectionRect"
-      class="translation-sheen"
+      class="translation-outline"
       :style="selectionStyle"
       aria-hidden="true"
     ></div>
@@ -130,6 +130,17 @@
         >
           {{ translation.readingText }}
         </div>
+        <details
+          v-for="(text, region) in translation.pageMargins"
+          :key="region"
+          name="capture-page-regions"
+          class="mt-1"
+        >
+          <summary class="cursor-pointer">
+            {{ m('screenshot.pageRegions.' + region) }}
+          </summary>
+          <div tabindex="0" class="reading-text">{{ text }}</div>
+        </details>
         <details v-if="unpositionedSource" class="mt-1">
           <summary class="cursor-pointer">
             {{ m('screenshot.originalTranscript') }}
@@ -689,6 +700,14 @@ const handleColorPicked = async (color: ColorInfo, format: 'hex' | 'rgb') => {
   }
 };
 
+const cancelCaptureOnEscape = (event: KeyboardEvent) => {
+  if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey)
+    return;
+  event.preventDefault();
+  event.stopPropagation();
+  void closeWindow();
+};
+
 const handleKeydown = (event: KeyboardEvent) => {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229)
     return;
@@ -696,8 +715,7 @@ const handleKeydown = (event: KeyboardEvent) => {
     isTextInputVisible.value &&
     editorRef.value?.contains(event.target as Node)
   ) {
-    if (event.key === 'Escape') cancelTextInput();
-    else if (
+    if (
       event.key === 'Enter' &&
       (!event.shiftKey ||
         editingAnnotation.value?.getData().type === ToolType.Marker)
@@ -715,13 +733,6 @@ const handleKeydown = (event: KeyboardEvent) => {
       confirmTextInput();
     } else return;
     event.preventDefault();
-    return;
-  }
-  if (event.key === 'Escape') {
-    if (pendingAction.value) return;
-    if (translation.value?.isVisible)
-      screenshotManager?.clearTranslationOverlay();
-    else void closeWindow();
     return;
   }
   if (pendingAction.value || isClosing) return;
@@ -843,6 +854,7 @@ onMounted(async () => {
   handleStateChange();
 
   // 添加键盘事件监听
+  document.addEventListener('keydown', cancelCaptureOnEscape, true);
   document.addEventListener('keydown', handleKeydown);
   document.addEventListener('copy', handleCopy);
   window.addEventListener('resize', updateToolbarSize);
@@ -923,6 +935,7 @@ onUnmounted(() => {
   screenshotManager = null;
 
   // 移除事件监听器
+  document.removeEventListener('keydown', cancelCaptureOnEscape, true);
   document.removeEventListener('keydown', handleKeydown);
   document.removeEventListener('copy', handleCopy);
   window.removeEventListener('resize', updateToolbarSize);
@@ -955,40 +968,26 @@ onUnmounted(() => {
     inset 0 0 0 1px rgb(0 0 0 / 60%);
 }
 
-.translation-sheen {
-  @apply pointer-events-none absolute z-[3] overflow-hidden;
+.translation-outline {
+  @apply pointer-events-none absolute z-[3];
 
-  contain: paint;
-
-  &::before {
-    @apply absolute inset-0;
-
-    content: '';
-    background: linear-gradient(
-      164deg,
-      transparent 32%,
-      color-mix(in srgb, var(--el-color-primary) 14%, transparent) 44%,
-      rgb(255 255 255 / 36%) 50%,
-      color-mix(in srgb, var(--el-color-primary) 10%, transparent) 55%,
-      transparent 64%
-    );
-    animation: translation-sweep 1.8s ease-in-out infinite;
-  }
+  outline: 1px solid var(--el-color-primary);
+  outline-offset: -1px;
+  opacity: 0.45;
+  animation: translation-outline-pulse 1.8s ease-in-out infinite alternate;
 
   @media (prefers-reduced-motion: reduce) {
-    &::before {
-      animation: none;
-    }
+    animation: none;
   }
 }
 
-@keyframes translation-sweep {
+@keyframes translation-outline-pulse {
   from {
-    transform: translateY(-100%);
+    opacity: 0.3;
   }
 
   to {
-    transform: translateY(100%);
+    opacity: 0.7;
   }
 }
 

@@ -1,6 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { logger } from '@/utils/logger';
 import { detectLanguage } from '@/utils/text';
+import type { Rect } from '../pages/screenshot/core/types';
+import {
+  findPageBody,
+  groupPageColumns,
+  mergeBodyDetections
+} from './ocrPageLayout';
 
 export interface OcrTextBlock {
   id: string;
@@ -22,6 +28,10 @@ export interface OcrResult {
   language: string;
   confidence: number | null;
   engine: string;
+}
+
+export interface PageOcrResult extends Pick<OcrResult, 'blocks' | 'full_text'> {
+  region?: Rect;
 }
 
 interface OcrTextBlockRow {
@@ -178,12 +188,60 @@ function normalizeBlocks(blocks: unknown): OcrTextBlock[] {
     .filter((block): block is OcrTextBlock => Boolean(block));
 }
 
-export async function recognizeFromCanvas(
+export async function recognizePageFromCanvas(
   canvas: HTMLCanvasElement,
   signal?: AbortSignal
-): Promise<OcrResult> {
+): Promise<PageOcrResult> {
   signal?.throwIfAborted();
-  return recognizeFromImageData(canvas.toDataURL('image/png'), 'auto', signal);
+  const first = await recognizeFromImageData(
+    canvas.toDataURL('image/png'),
+    'auto',
+    signal
+  );
+  const region = findPageBody(first.blocks, canvas.width, canvas.height);
+  const page = { blocks: first.blocks, full_text: first.full_text, region };
+  // Only repeat detection if cropping substantially reduces detector downsampling.
+  if (
+    !region ||
+    Math.max(canvas.width, canvas.height) < 1440 ||
+    Math.max(region.width, region.height) * 1.35 >
+      Math.max(canvas.width, canvas.height)
+  )
+    return page;
+  const crop = document.createElement('canvas');
+  crop.width = region.width;
+  crop.height = region.height;
+  try {
+    const ctx = crop.getContext('2d');
+    if (!ctx) return page;
+    ctx.drawImage(canvas, -region.x, -region.y);
+    const [article] = groupPageColumns(first.blocks, region);
+    const prose = article.blocks.map((b) => b.text).join(' ');
+    const language =
+      detectLanguage(prose) === 'en' &&
+      !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(
+        prose
+      )
+        ? 'en'
+        : first.language;
+    const refined = await recognizeFromImageData(
+      crop.toDataURL('image/png'),
+      language,
+      signal
+    );
+    if (refined.blocks.length) {
+      page.blocks = mergeBodyDetections(first.blocks, refined.blocks, region);
+      page.full_text = page.blocks.map((b) => b.text).join('\n');
+    }
+  } catch (error) {
+    signal?.throwIfAborted();
+    logger.debug('[RapidOCR] Keeping full-page detections after column retry', {
+      error: String(error)
+    });
+  } finally {
+    crop.width = crop.height = 0;
+  }
+  return page;
 }
 
 export async function warmupOcr(): Promise<void> {

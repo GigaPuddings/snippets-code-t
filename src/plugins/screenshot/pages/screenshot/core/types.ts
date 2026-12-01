@@ -1,3 +1,5 @@
+import type { PageRegion } from '../../../utils/ocrPageLayout';
+
 // 核心类型定义
 export interface Point {
   x: number;
@@ -88,6 +90,7 @@ export interface TranslationOverlay {
   loadingStage?: AiTranslationLoadingStage;
   errorMessage?: string;
   readingText?: string;
+  pageMargins?: Partial<Record<Exclude<PageRegion, 'article'>, string>>;
   unpositionedParagraphs?: import('./OcrLayoutReflow').TranslationParagraph[];
   partialFailureCount?: number;
   completed?: number;

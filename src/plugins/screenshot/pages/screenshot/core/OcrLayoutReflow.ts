@@ -1,6 +1,9 @@
 import type { OcrTextBlock, Rect } from './types';
+import { isOcrCodeLine } from '../../../utils/ocrCode';
+import type { PageRegion } from '../../../utils/ocrPageLayout';
 
 export interface TranslationParagraph {
+  pageRegion?: PageRegion;
   text: string;
   blocks: OcrTextBlock[];
   translatedText?: string;
@@ -34,7 +37,7 @@ interface ReflowLineGroup {
 }
 
 interface ReflowOptions {
-  mode?: 'multi_para' | 'single_para';
+  mode?: 'multi_para' | 'single_para' | 'rows';
 }
 
 interface NormalizedBbox {
@@ -85,6 +88,11 @@ export function reflowOcrBlocks(
 
   if (isLikelyVerticalLayout(cleanBlocks, averageLineHeight)) {
     return buildVerticalParagraphs(cleanBlocks, averageLineHeight);
+  }
+  if (options.mode === 'rows') {
+    return buildLines(cleanBlocks, averageLineHeight).map(
+      createParagraphFromLine
+    );
   }
 
   const blockGroups =
@@ -669,7 +677,7 @@ function createLine(
     lineHeight,
     centerY: bbox.y + bbox.height / 2,
     hasTableColumns: hasTableLikeColumns(sortedBlocks, averageLineHeight),
-    isCodeLike: isLikelyCodeLine(text)
+    isCodeLike: isOcrCodeLine(text)
   };
 }
 
@@ -793,11 +801,13 @@ function joinText(left: string, right: string): string {
   const beforeHyphen = trimmedLeft.charAt(trimmedLeft.length - 2);
 
   if (
-    last === '-' &&
+    (last === '-' || last === '\u00ad') &&
     ASCII_WORD_EDGE.test(beforeHyphen) &&
     ASCII_WORD_EDGE.test(next)
   ) {
-    return `${trimmedLeft.slice(0, -1)}${trimmedRight}`;
+    return (
+      (last === '-' ? trimmedLeft : trimmedLeft.slice(0, -1)) + trimmedRight
+    );
   }
 
   if (isClosingPunctuation(next) || isOpeningPunctuation(last)) {
@@ -863,9 +873,7 @@ function splitStructuredParagraph(
       text,
       blocks,
       bbox,
-      isCodeBlock: Boolean(
-        blocks.some((block) => isLikelyCodeLine(block.text))
-      ),
+      isCodeBlock: Boolean(blocks.some((block) => isOcrCodeLine(block.text))),
       isStructuredBlock: paragraph.isStructuredBlock,
       fontSize: average(
         blocks.map((block) =>
@@ -1121,31 +1129,6 @@ function isShortMenuText(text: string): boolean {
   return (
     words.length <= 3 && trimmed.length <= 32 && !hasEndingPunctuation(trimmed)
   );
-}
-
-function isLikelyCodeLine(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-
-  if (/^(?:\$|>|PS>|C:\\|[A-Za-z]:\\|\/[\w.-]+\/)/.test(trimmed)) return true;
-  if (
-    /^(?:const|let|var|return|import|export|function|class|if|else|for|while|try|catch)\b/.test(
-      trimmed
-    )
-  )
-    return true;
-  if (/^[{}()[\];,]+$/.test(trimmed)) return true;
-  if (
-    /^(?:sudo|npm|yarn|pnpm|deno|bun|git|cd|ls|cat|chmod|mkdir|rm|cp|mv|curl|wget|brew|apt|yum|dnf|pip|cargo)\s+\S+/.test(
-      trimmed
-    )
-  )
-    return true;
-  if (/[{};]/.test(trimmed) && /[=()]/.test(trimmed)) return true;
-  if (/^<\/?[A-Za-z][^>]*>$/.test(trimmed)) return true;
-  if (/^[\w.-]+\([^)]*\)\s*[{;]?$/.test(trimmed)) return true;
-
-  return false;
 }
 
 function hasLargeSameLineGap(

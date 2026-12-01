@@ -1,4 +1,5 @@
 import type { OcrResult, OcrTextBlock } from './ocr';
+import { isOcrCodeLine } from './ocrCode';
 
 export type AiOcrSectionKind =
   | 'title'
@@ -38,29 +39,101 @@ function sectionKind(text: string): AiOcrSectionKind {
   if (/^[ \t]*\|[^\n]*\||^[^\n]*\t[^\n]+\r?\n[^\n]*\t/m.test(text))
     return 'table';
   if (
-    /^```|^(?: {4}|\t)\S|^[ \t]*(?:def |class |function |import |const |let |fn )/m.test(
-      text
-    )
+    /^```|^(?: {4}|\t)\S/m.test(text) ||
+    text.trim().split(/\r?\n/).every(isOcrCodeLine)
   )
     return 'code';
   return 'paragraph';
 }
 
 export function transcriptSections(text: string): AiOcrSection[] {
-  return text
-    .split(/\r?\n[ \t]*\r?\n/)
-    .filter((part) => part.trim())
-    .map((part) => ({
-      type: sectionKind(part),
-      text: part
-    }));
+  // The screenshot itself may be a JSON document, including one whose key
+  // is text_content. Decode the model envelope only at the response boundary.
+  if (/^\s*(?:\{|\[)/.test(text)) {
+    try {
+      JSON.parse(text);
+      return [{ type: 'code', text }];
+    } catch {
+      // Mixed prose and code are handled line by line below.
+    }
+  }
+  const sections: AiOcrSection[] = [];
+  let fence = '';
+  let fencedLines: string[] = [];
+  let previousType: AiOcrSectionKind | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      fencedLines.push(line);
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) {
+        sections.push({ type: 'code', text: fencedLines.join('\n') });
+        fence = '';
+      }
+      continue;
+    }
+    if (marker) {
+      fence = marker[1];
+      fencedLines = [line];
+      previousType = undefined;
+    } else if (!line.trim()) {
+      previousType = undefined;
+    } else {
+      const type = sectionKind(line);
+      if ((type === 'table' || type === 'code') && type === previousType) {
+        sections[sections.length - 1].text += '\n' + line;
+      } else {
+        sections.push({ type, text: line });
+      }
+      previousType = type;
+    }
+  }
+  if (fence) sections.push({ type: 'code', text: fencedLines.join('\n') });
+  return sections;
 }
 
-// The model is asked for literal image text. JSON, Markdown and indentation
-// can all be the subject of the screenshot.
+/** Read exactly one response envelope, allowing models that add Markdown fences. */
+export function modelResponseField(
+  response: string,
+  fields: readonly string[]
+): string | undefined {
+  const output = response.trim();
+  const fenced = output.match(/^`{3}(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n`{3}$/i);
+  const json = (fenced?.[1] ?? output).trim();
+  if (!json.startsWith('{')) return;
+  try {
+    const value = JSON.parse(json);
+    const keys = Object.keys(value);
+    if (
+      keys.length === 1 &&
+      fields.includes(keys[0]) &&
+      typeof value[keys[0]] === 'string'
+    ) {
+      return value[keys[0]];
+    }
+  } catch {
+    // Models on older hosts can still return a literal transcript.
+  }
+  return undefined;
+}
+
 export function parseAiOcrResponse(
-  text: string
+  response: string
 ): Omit<AiOcrResult, 'modelName'> {
+  const decoded = modelResponseField(response, ['text_content']);
+  if (
+    decoded === undefined &&
+    /^\s*(?:```(?:json)?\s*)?\{\s*"text_content"\s*:/.test(response)
+  ) {
+    // An interrupted envelope must not be handed to the translator as code.
+    // A complete literal object with additional fields remains a valid transcript.
+    const json = response.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
+    try {
+      JSON.parse(json);
+    } catch {
+      throw new Error('OCR_RECOGNITION_LOW_QUALITY');
+    }
+  }
+  const text = decoded ?? response;
   if (!text.trim()) throw new Error('AI_OCR_EMPTY_RESPONSE');
   return { text, sections: transcriptSections(text) };
 }
