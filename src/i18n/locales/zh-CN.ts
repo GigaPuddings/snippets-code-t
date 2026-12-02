@@ -181,6 +181,9 @@ export default {
     editorLineHeightDesc: '设置笔记编辑器正文的行间距',
     editorStickyHeadings: '滚动时显示当前标题',
     editorStickyHeadingsDesc: '正文标题滚出顶部时，在面包屑中显示当前段落标题',
+    editorAiAssist: '启用编辑器 AI 助手',
+    editorAiAssistDesc:
+      '在笔记和片段中启用 AI 润色选区和「更多」菜单中的 AI 助手',
     exitApp: '退出应用',
     exitAppDesc: '是否退出应用',
     exitAppConfirm: '确定要退出应用吗？',

@@ -5,6 +5,5 @@ export const attachmentsPlugin: BuiltinPlugin = {
   nameKey: 'plugins.attachments.name',
   descriptionKey: 'plugins.attachments.description',
   category: 'editor',
-  enabledByDefault: true,
-  settingsTabs: ['attachment']
+  enabledByDefault: true
 };

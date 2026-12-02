@@ -134,6 +134,8 @@ pub struct EditorSettings {
     pub line_height: f64,
     #[serde(default)]
     pub sticky_headings: bool,
+    #[serde(default)]
+    pub ai_assist_enabled: bool,
 }
 
 fn default_editor_line_numbers() -> bool {
@@ -205,6 +207,7 @@ impl Default for EditorSettings {
             line_numbers: default_editor_line_numbers(),
             line_height: default_editor_line_height(),
             sticky_headings: false,
+            ai_assist_enabled: false,
         }
     }
 }
@@ -266,5 +269,28 @@ impl Default for GitSettings {
             token: String::new(),
             last_sync_time: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EditorSettings;
+
+    #[test]
+    fn editor_ai_assist_requires_an_explicit_opt_in() {
+        let previous: EditorSettings =
+            serde_json::from_str(r#"{"lineHeight":1.4,"stickyHeadings":true}"#).unwrap();
+        assert!(!previous.ai_assist_enabled);
+        assert!(previous.sticky_headings);
+
+        let enabled = EditorSettings {
+            ai_assist_enabled: true,
+            ..previous
+        };
+        let serialized = serde_json::to_string(&enabled).unwrap();
+        assert_eq!(
+            serde_json::from_str::<EditorSettings>(&serialized).unwrap(),
+            enabled
+        );
     }
 }

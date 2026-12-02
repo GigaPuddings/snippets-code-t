@@ -147,6 +147,9 @@ const WorkbenchOverview = defineAsyncComponent(
 const General = defineAsyncComponent(
   () => import('./components/General/index.vue')
 );
+const EditorAndAttachments = defineAsyncComponent(
+  () => import('./components/EditorAndAttachments/index.vue')
+);
 const Shortcut = defineAsyncComponent(
   () => import('./components/Shortcut/index.vue')
 );
@@ -187,6 +190,7 @@ const componentMap = computed<Record<string, any>>(() => {
   return {
     workbench: WorkbenchOverview,
     general: General,
+    attachment: EditorAndAttachments,
     shortcut: Shortcut,
     data: Manger,
     plugins: Plugins,

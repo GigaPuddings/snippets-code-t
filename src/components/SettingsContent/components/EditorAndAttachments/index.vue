@@ -56,6 +56,27 @@
           </div>
         </section>
 
+        <section class="summarize-section">
+          <div class="summarize-label">
+            <div class="summarize-label-title">
+              {{ $t('settings.editorAiAssist') }}
+            </div>
+            <div class="summarize-label-desc">
+              {{ $t('settings.editorAiAssistDesc') }}
+            </div>
+          </div>
+          <div class="summarize-input-wrapper">
+            <CustomSwitch
+              :model-value="configurationStore.editorAiAssistEnabled"
+              :disabled="configurationStore.editorSettingsSaving"
+              :aria-label="$t('settings.editorAiAssist')"
+              :active-text="$t('common.on')"
+              :inactive-text="$t('common.off')"
+              @change="changeEditorAiAssist"
+            />
+          </div>
+        </section>
+
         <!-- 图片默认缩放 -->
         <section class="summarize-section">
           <div class="summarize-label">
@@ -215,7 +236,7 @@ import modal from '@/utils/modal';
 import { useI18n } from 'vue-i18n';
 
 defineOptions({
-  name: 'AttachmentSettings'
+  name: 'EditorAndAttachmentsSettings'
 });
 
 const { t } = useI18n();
@@ -305,6 +326,14 @@ const changeEditorLineHeight = async (value: number | number[]) => {
 const changeEditorStickyHeadings = async (value: boolean): Promise<void> => {
   try {
     await configurationStore.updateEditorStickyHeadings(value);
+  } catch (error) {
+    modal.msg(`${t('settings.settingFailed')}: ${error}`, 'error');
+  }
+};
+
+const changeEditorAiAssist = async (value: boolean): Promise<void> => {
+  try {
+    await configurationStore.updateEditorAiAssistEnabled(value);
   } catch (error) {
     modal.msg(`${t('settings.settingFailed')}: ${error}`, 'error');
   }

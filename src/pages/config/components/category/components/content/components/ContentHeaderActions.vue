@@ -94,7 +94,7 @@
             <Tags width="16" height="16" aria-hidden="true" />
             {{ t('tags.addTag') }}
           </el-dropdown-item>
-          <el-dropdown-item command="aiAssist">
+          <el-dropdown-item v-if="aiAssistEnabled" command="aiAssist">
             <Sparkles width="16" height="16" aria-hidden="true" />
             {{ t('content.aiAssistant') }}
           </el-dropdown-item>
@@ -153,6 +153,7 @@ defineProps<{
   isOutlineVisible: boolean;
   loading: boolean;
   initializing: boolean;
+  aiAssistEnabled: boolean;
 }>();
 
 const emit = defineEmits<{

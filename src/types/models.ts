@@ -249,6 +249,7 @@ export interface AppConfig {
     lineNumbers: boolean;
     lineHeight: number;
     stickyHeadings: boolean;
+    aiAssistEnabled: boolean;
   };
   quick_search?: {
     preview_visible: boolean;

@@ -70,7 +70,7 @@
               {{ profile.name || profile.login }}
             </strong>
           </div>
-          <el-dropdown-menu>
+          <el-dropdown-menu class="border-0 !my-1 !px-1">
             <el-dropdown-item command="userCenter">
               <Me width="18" height="18" />
               <span>{{ t('titlebar.userCenter') }}</span>

@@ -39,6 +39,7 @@ const PREFERENCE_KEYS: &[&str] = &[
     "editor.lineNumbers",
     "editor.lineHeight",
     "editor.stickyHeadings",
+    "editor.aiAssistEnabled",
     "translation.engine",
     "ocr.engine",
     "ocr.language",
@@ -338,6 +339,10 @@ fn project_preferences(config: &AppConfig) -> BTreeMap<String, Value> {
         (
             "editor.stickyHeadings".to_string(),
             Value::Bool(config.editor.sticky_headings),
+        ),
+        (
+            "editor.aiAssistEnabled".to_string(),
+            Value::Bool(config.editor.ai_assist_enabled),
         ),
         (
             "translation.engine".to_string(),
@@ -1018,6 +1023,10 @@ fn apply_preferences(
             "editor.stickyHeadings" => value
                 .as_bool()
                 .map(|enabled| config.editor.sticky_headings = enabled)
+                .ok_or_else(|| "必须是布尔值".to_string()),
+            "editor.aiAssistEnabled" => value
+                .as_bool()
+                .map(|enabled| config.editor.ai_assist_enabled = enabled)
                 .ok_or_else(|| "必须是布尔值".to_string()),
             "translation.engine" => {
                 bounded_optional_string(value, key).map(|engine| config.translation_engine = engine)

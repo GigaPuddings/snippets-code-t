@@ -16,6 +16,7 @@
           :is-outline-visible="isOutlineVisible"
           :loading="state.isLoading"
           :initializing="state.isInitializing"
+          :ai-assist-enabled="store.editorAiAssistEnabled"
           @reading-mode="toggleToReadingMode"
           @editing-mode="toggleToEditingMode"
           @command="handleContentMenuCommand"
@@ -113,6 +114,7 @@
     </ConfirmDialog>
 
     <AiAssistDialog
+      v-if="store.editorAiAssistEnabled"
       v-model="showAiAssist"
       :content="state.editorContent"
       :title="draftTitle"
@@ -121,11 +123,12 @@
       :workspace-root="workspaceRoot"
       :note-file-path="String(state.currentContent?.id ?? '')"
       @apply-content="applyAiContent"
-      @apply-title="applyTitle"
+      @apply-title="applyAiTitle"
       @apply-tags="applyAiTags"
     />
 
     <AiAssistDialog
+      v-if="store.editorAiAssistEnabled"
       v-model="showSelectionAiAssist"
       :content="aiSelection.text"
       :title="draftTitle"
@@ -139,6 +142,7 @@
     />
 
     <AiSelectionToolbar
+      v-if="store.editorAiAssistEnabled"
       :visible="aiSelection.visible"
       :position="aiSelection.position"
       @rewrite="openSelectionRewrite"
@@ -407,6 +411,7 @@ const MarkdownEditor = defineAsyncComponent({
 const showAiAssist = ref(false);
 const showSelectionAiAssist = ref(false);
 let noteAiSelection: DocumentSelection | null = null;
+let aiSelectionFrame: number | null = null;
 const codeMirrorEditorRef = ref<any>(null);
 const aiSelection = reactive({
   text: '',
@@ -1262,7 +1267,7 @@ const handleContentMenuCommand = async (command: string) => {
     return;
   }
   if (command === 'aiAssist') {
-    showAiAssist.value = true;
+    if (store.editorAiAssistEnabled) showAiAssist.value = true;
     return;
   }
 
@@ -1593,6 +1598,7 @@ const handleFragmentCategoryMoveRequest = (event: Event): void => {
 };
 
 const applyAiContent = (content: string) => {
+  if (!store.editorAiAssistEnabled) return;
   if (currentEditorType.value === 'note') {
     const markdown = normalizeAiMarkdown(content);
     noteEditorRef.value?.setViewMode('preview');
@@ -1608,6 +1614,10 @@ const applyTitle = (title: string) => {
   draftTitle.value = title;
   titleDirty.value = title.trim() !== state.title.trim();
   commitTitleChange();
+};
+
+const applyAiTitle = (title: string): void => {
+  if (store.editorAiAssistEnabled) applyTitle(title);
 };
 
 async function changeTag(source: string, target: string | null): Promise<void> {
@@ -1702,7 +1712,7 @@ watchEffect((onCleanup) => {
 });
 
 const applyAiTags = (tags: string[]) => {
-  handleTagsChange(tags);
+  if (store.editorAiAssistEnabled) handleTagsChange(tags);
 };
 
 const hideAiSelection = () => {
@@ -1710,7 +1720,10 @@ const hideAiSelection = () => {
 };
 
 const captureAiSelection = () => {
-  requestAnimationFrame(() => {
+  if (!store.editorAiAssistEnabled || aiSelectionFrame !== null) return;
+  aiSelectionFrame = requestAnimationFrame(() => {
+    aiSelectionFrame = null;
+    if (!store.editorAiAssistEnabled) return;
     const type = currentEditorType.value;
     if (type === 'code') {
       const view = codeMirrorEditorRef.value?.getView?.();
@@ -1767,13 +1780,13 @@ const captureAiSelection = () => {
 };
 
 const openSelectionRewrite = () => {
-  if (!aiSelection.text.trim()) return;
+  if (!store.editorAiAssistEnabled || !aiSelection.text.trim()) return;
   aiSelection.visible = false;
   showSelectionAiAssist.value = true;
 };
 
 const replaceAiSelection = (value: string) => {
-  if (!value.trim()) return;
+  if (!store.editorAiAssistEnabled || !value.trim()) return;
   if (aiSelection.type === 'code') {
     const view = codeMirrorEditorRef.value?.getView?.();
     if (!view) return;
@@ -1794,6 +1807,26 @@ const replaceAiSelection = (value: string) => {
   }
   hideAiSelection();
 };
+
+const resetAiAssist = (): void => {
+  if (aiSelectionFrame !== null) {
+    cancelAnimationFrame(aiSelectionFrame);
+    aiSelectionFrame = null;
+  }
+  showAiAssist.value = false;
+  showSelectionAiAssist.value = false;
+  noteAiSelection = null;
+  aiSelection.text = '';
+  hideAiSelection();
+};
+
+watch(
+  () => store.editorAiAssistEnabled,
+  (enabled) => {
+    if (!enabled) resetAiAssist();
+  },
+  { flush: 'sync' }
+);
 
 // 处理编辑器内容变更
 const handleEditorChange = (value: string) => {
@@ -2093,10 +2126,7 @@ watch(
     }
     if (newId !== oldId) {
       isAddingTag.value = false;
-      showAiAssist.value = false;
-      showSelectionAiAssist.value = false;
-      noteAiSelection = null;
-      hideAiSelection();
+      resetAiAssist();
     }
 
     // 加载新内容（但不在初始化时执行，由 onMounted 处理）
@@ -2335,6 +2365,7 @@ onBeforeRouteUpdate((to, from) =>
 );
 onBeforeUnmount(() => {
   contentLoadGeneration++;
+  resetAiAssist();
   cancelEditorReadyTransition();
   debouncedSave.cancel();
   persistDraft();

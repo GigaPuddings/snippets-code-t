@@ -90,6 +90,7 @@ declare global {
     autoHideOnBlur: boolean;
     editorLineHeight: number;
     editorStickyHeadings: boolean;
+    editorAiAssistEnabled: boolean;
     editorSettingsSaving: boolean;
   }
 

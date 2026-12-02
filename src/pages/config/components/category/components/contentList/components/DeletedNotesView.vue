@@ -4,19 +4,16 @@
       class="flex h-full min-h-0 flex-col text-ui-main"
       :aria-label="t('nav.recentlyDeleted')"
     >
-      <p class="shrink-0 px-3 pb-2 text-ui-caption text-ui-muted">
-        {{ t('nav.trashRetention') }}
-      </p>
       <p
         v-if="loading"
-        class="px-3 py-2 text-ui-caption text-ui-muted"
+        class="px-3 py-2 text-center text-ui-caption text-ui-muted"
         role="status"
       >
         {{ t('nav.loadingTrash') }}
       </p>
       <p
         v-else-if="!notes.length"
-        class="px-3 py-2 text-ui-caption text-ui-muted"
+        class="px-3 py-2 text-center text-ui-caption text-ui-muted"
       >
         {{ t('nav.deletedEmpty') }}
       </p>
@@ -94,7 +91,7 @@
       <div
         class="mb-3 flex items-center justify-between gap-3 text-ui-caption text-ui-muted"
       >
-        <span>
+        <span v-if="notes?.length > 0">
           {{ t('nav.recentlyDeleted') }}
           <span v-if="!loading" class="ml-2 tabular-nums">
             {{ t('nav.trashCount', { count: notes.length }, notes.length) }}

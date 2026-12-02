@@ -5,6 +5,11 @@ import { getEditorSettings, updateEditorSettings } from '@/api/appConfig';
 import { useHotkeyStore } from './hotkeys';
 import { useThemeStore } from './theme';
 
+type EditorPreferences = Pick<
+  StoreState,
+  'editorLineHeight' | 'editorStickyHeadings' | 'editorAiAssistEnabled'
+>;
+
 export const useConfigurationStore = defineStore('configuration', {
   state: (): StoreState => ({
     id: '', // 搜索框的 id
@@ -31,6 +36,7 @@ export const useConfigurationStore = defineStore('configuration', {
     autoHideOnBlur: true, // 搜索窗口失焦时是否自动隐藏
     editorLineHeight: 1.6, // 编辑器行距
     editorStickyHeadings: false, // 文件名位置显示已滚出正文的标题
+    editorAiAssistEnabled: false,
     editorSettingsSaving: false
   }),
   getters: {
@@ -89,53 +95,49 @@ export const useConfigurationStore = defineStore('configuration', {
         const editorSettings = await getEditorSettings();
         this.editorLineHeight = editorSettings.lineHeight || 1.6;
         this.editorStickyHeadings = editorSettings.stickyHeadings ?? false;
+        this.editorAiAssistEnabled = editorSettings.aiAssistEnabled === true;
       } catch (error) {
         logger.error('获取编辑器显示设置失败:', error);
       }
     },
 
     async updateEditorLineHeight(value: number) {
+      await this.saveEditorPreferences({
+        editorLineHeight: Math.min(2, Math.max(1.2, Number(value) || 1.6))
+      });
+    },
+
+    async updateEditorStickyHeadings(value: boolean) {
+      await this.saveEditorPreferences({ editorStickyHeadings: value });
+    },
+
+    async updateEditorAiAssistEnabled(value: boolean) {
+      await this.saveEditorPreferences({ editorAiAssistEnabled: value });
+    },
+
+    async saveEditorPreferences(updates: Partial<EditorPreferences>) {
       if (this.editorSettingsSaving) {
         throw new Error('编辑器显示设置正在保存');
       }
-      const previous = this.editorLineHeight;
-      const nextValue = Math.min(2, Math.max(1.2, Number(value) || 1.6));
+      const previous: EditorPreferences = {
+        editorLineHeight: this.editorLineHeight,
+        editorStickyHeadings: this.editorStickyHeadings,
+        editorAiAssistEnabled: this.editorAiAssistEnabled
+      };
       this.editorSettingsSaving = true;
-      this.editorLineHeight = nextValue;
+      this.$patch(updates);
 
       try {
         await updateEditorSettings({
           // 行号仅属于代码片段编辑器；保留字段以兼容已有配置格式。
           lineNumbers: false,
-          lineHeight: nextValue,
-          stickyHeadings: this.editorStickyHeadings
-        });
-      } catch (error) {
-        this.editorLineHeight = previous;
-        logger.error('更新编辑器行距设置失败:', error);
-        throw error;
-      } finally {
-        this.editorSettingsSaving = false;
-      }
-    },
-
-    async updateEditorStickyHeadings(value: boolean) {
-      if (this.editorSettingsSaving) {
-        throw new Error('编辑器显示设置正在保存');
-      }
-      const previous = this.editorStickyHeadings;
-      this.editorSettingsSaving = true;
-      this.editorStickyHeadings = value;
-
-      try {
-        await updateEditorSettings({
-          lineNumbers: false,
           lineHeight: this.editorLineHeight,
-          stickyHeadings: value
+          stickyHeadings: this.editorStickyHeadings,
+          aiAssistEnabled: this.editorAiAssistEnabled
         });
       } catch (error) {
-        this.editorStickyHeadings = previous;
-        logger.error('更新编辑器滚动标题设置失败:', error);
+        this.$patch(previous);
+        logger.error('更新编辑器设置失败:', error);
         throw error;
       } finally {
         this.editorSettingsSaving = false;

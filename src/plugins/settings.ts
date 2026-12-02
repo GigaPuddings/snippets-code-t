@@ -1,4 +1,4 @@
-import { defineAsyncComponent, type Component } from 'vue';
+import type { Component } from 'vue';
 import FileImage from '~icons/lucide/file-image';
 import Data from '~icons/lucide/database';
 import Keyboard from '~icons/lucide/keyboard';
@@ -20,6 +20,7 @@ export interface PluginSettingsMenuItem {
 export const coreSettingsMenuItems: PluginSettingsMenuItem[] = [
   { id: 'workbench', labelKey: 'settings.workbench.menu', icon: Workbench },
   { id: 'general', labelKey: 'settings.general', icon: Settings },
+  { id: 'attachment', labelKey: 'settings.attachment.menu', icon: FileImage },
   { id: 'ai', labelKey: 'settings.ai.menu', icon: Brain },
   { id: 'plugins', labelKey: 'plugins.title', icon: Puzzle },
   { id: 'shortcut', labelKey: 'shortcut.title', icon: Keyboard },
@@ -40,12 +41,6 @@ export const getVisibleSettingsMenuItems = (
     return [{ ...item, ...(owner ? { pluginId: String(owner) } : {}) }];
   });
 
-export const pluginSettingsMenuItems: PluginSettingsMenuItem[] = [
-  { id: 'attachment', labelKey: 'settings.attachment.menu', icon: FileImage }
-];
+export const pluginSettingsMenuItems: PluginSettingsMenuItem[] = [];
 
-export const pluginSettingsComponents: Record<string, Component> = {
-  attachment: defineAsyncComponent(
-    () => import('./attachments/settings/index.vue')
-  )
-};
+export const pluginSettingsComponents: Record<string, Component> = {};

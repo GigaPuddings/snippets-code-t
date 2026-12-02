@@ -192,6 +192,9 @@ export default {
     editorLineHeight: 'Editor Line Spacing',
     editorLineHeightDesc: 'Adjust line spacing in the note editor',
     editorStickyHeadings: 'Show Current Heading When Scrolling',
+    editorAiAssist: 'Enable Editor AI Assistant',
+    editorAiAssistDesc:
+      'Enable AI rewriting for selected text and the AI Assistant in the More menu for notes and snippets',
     editorStickyHeadingsDesc:
       'Show the current section heading in the breadcrumb after it scrolls out of view',
     exitApp: 'Exit App',

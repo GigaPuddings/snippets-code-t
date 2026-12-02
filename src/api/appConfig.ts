@@ -11,6 +11,7 @@ export interface EditorSettings {
   lineNumbers: boolean;
   lineHeight: number;
   stickyHeadings: boolean;
+  aiAssistEnabled: boolean;
 }
 
 /**
