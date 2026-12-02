@@ -128,7 +128,7 @@
     },
     {
       "id": "translation",
-      "version": "2.0.24",
+      "version": "2.0.25",
       "name": {
         "i18nKey": "plugins.translation.name",
         "fallback": "Translation"
@@ -138,11 +138,11 @@
         "fallback": "Translate window, selection translation, screenshot translation, and offline model management."
       },
       "category": "automation",
-      "packageUrl": "https://github.com/GigaPuddings/snippets-code-plugin-translation/archive/refs/tags/2.0.24.zip",
+      "packageUrl": "https://github.com/GigaPuddings/snippets-code-plugin-translation/archive/refs/tags/2.0.25.zip",
       "builtinPluginId": "translation",
       "status": "included",
-      "sizeBytes": 357001,
-      "sha256": "e11d4a6f0a9a83c3e4c05b39f986ce85edaaa7176a7d6433e2539df7d53c4971",
+      "sizeBytes": 373669,
+      "sha256": "fd8162095e0ffc3e14853df3557e4fd36dd0f0ac0977f1f3d04ddc4aebb08e3f",
       "optionalDependencies": [
         "translation-offline-runtime"
       ],
@@ -150,10 +150,10 @@
         "translate",
         "offline"
       ],
-      "minAppVersion": "2.2.17",
-      "compatibleAppVersion": ">=2.2.17",
+      "minAppVersion": "2.2.20",
+      "compatibleAppVersion": ">=2.2.20",
       "repository": "https://github.com/GigaPuddings/snippets-code-plugin-translation",
-      "releaseUrl": "https://github.com/GigaPuddings/snippets-code-plugin-translation/releases/tag/2.0.24"
+      "releaseUrl": "https://github.com/GigaPuddings/snippets-code-plugin-translation/releases/tag/2.0.25"
     },
     {
       "id": "translation-offline-runtime",
