@@ -82,6 +82,8 @@ import {
   formatCodeText,
   getPrettierParser
 } from '@/utils/codeFormatter';
+import { readSnippetCodeFence } from '@/utils/fragmentLanguage';
+import { getCodeLanguage } from '@/utils/markdown-language';
 import modal from '@/utils/modal';
 import { useI18n } from 'vue-i18n';
 import CodeContextMenu from './components/CodeContextMenu.vue';
@@ -94,6 +96,8 @@ interface Props {
   gutterBackground?: string;
   statusBackground?: string;
   code?: string;
+  language?: string;
+  tags?: readonly string[] | null;
   placeholder?: string;
   autofocus?: boolean;
   disabled?: boolean;
@@ -243,12 +247,14 @@ function updateStatusInfo(state: EditorState) {
   length.value = state.doc.length;
 }
 
-// 添加语言检测函数
-// 添加响应式的语言类型
-const detectedLanguage = computed(() => detectCodeLanguage(props.code));
+const detectedLanguage = computed(() =>
+  detectCodeLanguage(props.code, props.language, props.tags)
+);
 
 const canFormatCode = computed(
-  () => getPrettierParser(detectedLanguage.value) !== null
+  () =>
+    getPrettierParser(detectedLanguage.value) !== null &&
+    !readSnippetCodeFence(props.code)
 );
 
 // TypeScript 语法是 JavaScript 的超集。对未闭合的片段使用它可以保留
@@ -258,9 +264,10 @@ const getLanguageExtension = (language: string): Extension => {
     case 'vue':
       return vue();
     case 'javascript':
-    case 'js':
+    case 'jsx':
+    case 'react':
     case 'typescript':
-    case 'ts':
+    case 'tsx':
       return javascript({ typescript: true, jsx: true });
     case 'html':
       return html();
@@ -273,7 +280,7 @@ const getLanguageExtension = (language: string): Extension => {
     case 'java':
       return java();
     default:
-      return javascript({ typescript: true, jsx: true });
+      return getCodeLanguage(language) ?? [];
   }
 };
 
@@ -597,19 +604,18 @@ async function formatCode(): Promise<void> {
 
   const code = view.state.doc.toString();
   const isCurrent = captureDocumentCheck(view);
-  const language = detectCodeLanguage(code);
-  if (!getPrettierParser(language)) {
-    modal.msg(translate('codeEditor.formatUnsupported'), 'warning');
-    return;
-  }
-
   try {
     const result = await formatCodeText(code, {
-      language,
+      language: detectCodeLanguage(code, props.language, props.tags),
       tabSize: props.tabSize
     });
     await nextTick();
-    if (!isCurrent() || result.formatted === code) return;
+    if (!isCurrent()) return;
+    if (!result.supported) {
+      modal.msg(translate('codeEditor.formatUnsupported'), 'warning');
+      return;
+    }
+    if (result.formatted === code) return;
     replaceDocument(view, result.formatted);
   } catch (error) {
     if (!isCurrent()) return;

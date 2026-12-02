@@ -1,13 +1,8 @@
 import { formatIncompleteJavaScript } from './formatIncompleteCode';
-
-export type CodeLanguage =
-  | 'javascript'
-  | 'typescript'
-  | 'vue'
-  | 'html'
-  | 'css'
-  | 'json'
-  | 'java';
+import {
+  readSnippetCodeFence,
+  resolveSnippetLanguage
+} from './fragmentLanguage';
 
 export type PrettierParser =
   | 'babel'
@@ -15,6 +10,8 @@ export type PrettierParser =
   | 'vue'
   | 'html'
   | 'css'
+  | 'scss'
+  | 'less'
   | 'json-stringify';
 
 export interface FormatCodeTextOptions {
@@ -28,106 +25,31 @@ export interface FormatCodeTextResult {
   supported: boolean;
 }
 
-function normalizeLanguageName(language: string | null | undefined): string {
-  return (language || '').trim().toLowerCase();
-}
-
 export function detectCodeLanguage(
   code: string,
-  language?: string | null
-): CodeLanguage {
-  const normalizedLanguage = normalizeLanguageName(language);
-
-  if (['js', 'javascript', 'jsx', 'react'].includes(normalizedLanguage)) {
-    return 'javascript';
-  }
-  if (['ts', 'typescript', 'tsx'].includes(normalizedLanguage)) {
-    return 'typescript';
-  }
-  if (['vue'].includes(normalizedLanguage)) return 'vue';
-  if (['html', 'xml'].includes(normalizedLanguage)) return 'html';
-  if (['css', 'scss', 'less'].includes(normalizedLanguage)) return 'css';
-  if (['json'].includes(normalizedLanguage)) return 'json';
-  if (['java'].includes(normalizedLanguage)) return 'java';
-
-  const trimmedCode = code.trim();
-  const firstLine = trimmedCode.split('\n')[0]?.trim() ?? '';
-
-  if (
-    firstLine.startsWith('<template') ||
-    firstLine.includes('setup lang="ts"') ||
-    firstLine.includes('setup lang="js"')
-  ) {
-    return 'vue';
-  }
-
-  if (
-    firstLine.startsWith('<!DOCTYPE') ||
-    firstLine.startsWith('<html') ||
-    /<\w+>/.test(firstLine)
-  ) {
-    return 'html';
-  }
-
-  if (
-    firstLine.includes('@import') ||
-    firstLine.includes('@media') ||
-    /[.#][a-zA-Z][\w-]*\s*\{/.test(code)
-  ) {
-    return 'css';
-  }
-
-  if (
-    (firstLine.startsWith('{') && trimmedCode.endsWith('}')) ||
-    (firstLine.startsWith('[') && trimmedCode.endsWith(']'))
-  ) {
-    try {
-      JSON.parse(code);
-      return 'json';
-    } catch {}
-  }
-
-  if (
-    code.includes('public class') ||
-    code.includes('private class') ||
-    code.includes('protected class') ||
-    code.includes('package ')
-  ) {
-    return 'java';
-  }
-
-  if (
-    code.includes(': string') ||
-    code.includes(': number') ||
-    code.includes(': boolean') ||
-    code.includes('interface ') ||
-    code.includes('type ') ||
-    code.includes('namespace ') ||
-    /\b(?:enum|declare|implements|readonly|abstract)\b/.test(code) ||
-    /\bimport\s+type\b/.test(code) ||
-    /\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*:\s*[A-Za-z_$][\w$<[{|&]*/.test(
-      code
-    ) ||
-    /\(\s*[A-Za-z_$][\w$]*\s*:\s*[A-Za-z_$][\w$<[{|&]*/.test(code)
-  ) {
-    return 'typescript';
-  }
-
-  return 'javascript';
+  language?: string | null,
+  tags?: readonly string[] | null
+): string {
+  return resolveSnippetLanguage(code, language, tags) ?? 'plain';
 }
 
 export function getPrettierParser(language: string): PrettierParser | null {
   switch (language) {
     case 'javascript':
+    case 'jsx':
+    case 'react':
       return 'babel';
     case 'typescript':
+    case 'tsx':
       return 'typescript';
     case 'vue':
       return 'vue';
     case 'html':
       return 'html';
     case 'css':
-      return 'css';
+    case 'scss':
+    case 'less':
+      return language;
     case 'json':
       return 'json-stringify';
     default:
@@ -140,8 +62,9 @@ export async function formatCodeText(
   options: FormatCodeTextOptions = {}
 ): Promise<FormatCodeTextResult> {
   const tabSize = Math.max(1, options.tabSize ?? 2);
-  const language = detectCodeLanguage(code, options.language);
-  const parser = getPrettierParser(language);
+  const parser = readSnippetCodeFence(code)
+    ? null
+    : getPrettierParser(detectCodeLanguage(code, options.language));
 
   if (!parser) {
     return { formatted: code, parser, supported: false };

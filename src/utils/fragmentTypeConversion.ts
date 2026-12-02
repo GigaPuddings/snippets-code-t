@@ -4,6 +4,7 @@ import {
   convertNoteHtmlToCode
 } from '@/utils/fragmentConversionCore';
 import { markdownToHtml } from '@/utils/markdown';
+import { readSnippetCodeFence } from '@/utils/fragmentLanguage';
 
 export type FragmentType = NonNullable<ContentType['type']>;
 
@@ -29,9 +30,11 @@ export function convertFragmentContent(
 ): string {
   if (sourceType === targetType) return content;
 
+  const fencedCode = readSnippetCodeFence(content);
   if (targetType === 'note') {
-    return convertCodeToNote(content, language);
+    return fencedCode ? content : convertCodeToNote(content, language);
   }
+  if (fencedCode) return fencedCode.code;
 
   const html = content.trimStart().startsWith('<')
     ? content

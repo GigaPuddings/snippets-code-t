@@ -1,10 +1,97 @@
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import type { MarkdownConfig } from '@lezer/markdown';
-import { javascript } from '@codemirror/lang-javascript';
-import { java } from '@codemirror/lang-java';
-import { json } from '@codemirror/lang-json';
-import { html } from '@codemirror/lang-html';
-import { css } from '@codemirror/lang-css';
+import {
+  defaultHighlightStyle,
+  HighlightStyle,
+  StreamLanguage,
+  type Language,
+  type LanguageSupport
+} from '@codemirror/language';
+import { oneDarkHighlightStyle } from '@codemirror/theme-one-dark';
+import { styleTags, Tag, tags } from '@lezer/highlight';
+import {
+  javascriptLanguage,
+  jsxLanguage,
+  tsxLanguage,
+  typescriptLanguage
+} from '@codemirror/lang-javascript';
+import { javaLanguage } from '@codemirror/lang-java';
+import { jsonLanguage } from '@codemirror/lang-json';
+import { htmlLanguage } from '@codemirror/lang-html';
+import { cssLanguage } from '@codemirror/lang-css';
+import { vueLanguage } from '@codemirror/lang-vue';
+import { pythonLanguage } from '@codemirror/lang-python';
+import { rustLanguage } from '@codemirror/lang-rust';
+import { yamlLanguage } from '@codemirror/lang-yaml';
+import { powerShell } from '@codemirror/legacy-modes/mode/powershell';
+import { shell } from '@codemirror/legacy-modes/mode/shell';
+import { go } from '@codemirror/legacy-modes/mode/go';
+import { standardSQL } from '@codemirror/legacy-modes/mode/sql';
+import { normalizeSnippetLanguage } from './fragmentLanguage';
+
+// Lezer's Rust grammar groups method names and ordinary field names together.
+const rustMethodName = tags.function(
+  Tag.define('rustMethod', tags.propertyName)
+);
+const markdownRustLanguage = rustLanguage.configure({
+  props: [
+    styleTags({
+      'CallExpression/FieldExpression/FieldIdentifier': rustMethodName
+    })
+  ]
+});
+
+const markdownLightHighlightStyle = HighlightStyle.define([
+  ...defaultHighlightStyle.specs,
+  { tag: rustMethodName, color: '#256' }
+]);
+const markdownDarkHighlightStyle = HighlightStyle.define([
+  ...oneDarkHighlightStyle.specs,
+  { tag: rustMethodName, color: '#61afef' }
+]);
+
+export function markdownHighlightStyle(dark: boolean): HighlightStyle {
+  return dark ? markdownDarkHighlightStyle : markdownLightHighlightStyle;
+}
+
+const powershellLanguage = StreamLanguage.define(powerShell);
+const bashLanguage = StreamLanguage.define(shell);
+const fenceLanguages = new Map<string, Language>([
+  // Existing notes also use js fences for JavaScript containing JSX.
+  ['javascript', jsxLanguage],
+  ['node', javascriptLanguage],
+  ['nodejs', javascriptLanguage],
+  ['node.js', javascriptLanguage],
+  ['mjs', javascriptLanguage],
+  ['cjs', javascriptLanguage],
+  ['jsx', jsxLanguage],
+  ['react', jsxLanguage],
+  ['javascriptreact', jsxLanguage],
+  ['typescript', typescriptLanguage],
+  ['tsx', tsxLanguage],
+  ['typescriptreact', tsxLanguage],
+  ['vue', vueLanguage],
+  ['html', htmlLanguage],
+  ['css', cssLanguage],
+  ['scss', cssLanguage],
+  ['java', javaLanguage],
+  ['json', jsonLanguage],
+  ['rust', markdownRustLanguage],
+  ['tauri', markdownRustLanguage],
+  ['python', pythonLanguage],
+  ['python3', pythonLanguage],
+  ['yaml', yamlLanguage],
+  ['powershell', powershellLanguage],
+  ['pwsh', powershellLanguage],
+  ['bash', bashLanguage],
+  ['shell', bashLanguage],
+  ['go', StreamLanguage.define(go)],
+  ['sql', StreamLanguage.define(standardSQL)]
+]);
+
+export function getCodeLanguage(name: string): Language | null {
+  return fenceLanguages.get(normalizeSnippetLanguage(name) ?? '') ?? null;
+}
 
 // The parser recognizes links only in Markdown inline content, never in code.
 const wikilinks: MarkdownConfig = {
@@ -13,7 +100,7 @@ const wikilinks: MarkdownConfig = {
     {
       name: 'WikiLink',
       before: 'Link',
-      parse(cx, next, pos) {
+      parse(cx, next, pos): number {
         if (next !== 91 || cx.char(pos + 1) !== 91) return -1;
         const end = cx.text.indexOf(']]', pos + 2 - cx.offset);
         if (end < 0) return -1;
@@ -34,7 +121,7 @@ const fullwidthParenthesisStrong: MarkdownConfig = {
     {
       name: 'FullwidthParenthesisStrong',
       before: 'Emphasis',
-      parse(cx, next, pos) {
+      parse(cx, next, pos): number {
         if (next !== 42 || cx.char(pos + 1) !== 42 || cx.char(pos + 2) === 42)
           return -1;
         const close = cx.text.indexOf('**', pos + 2 - cx.offset);
@@ -59,19 +146,11 @@ const fullwidthParenthesisStrong: MarkdownConfig = {
   ]
 };
 
-export function markdownLanguageSupport() {
+export function markdownLanguageSupport(): LanguageSupport {
   return markdown({
     base: markdownLanguage,
     extensions: [wikilinks, fullwidthParenthesisStrong],
     addKeymap: false,
-    codeLanguages: (name) => {
-      if (/^(js|jsx|ts|tsx|javascript|typescript)$/i.test(name))
-        return javascript({ typescript: true, jsx: true }).language;
-      if (/^java$/i.test(name)) return java().language;
-      if (/^json$/i.test(name)) return json().language;
-      if (/^html$/i.test(name)) return html().language;
-      if (/^(css|scss)$/i.test(name)) return css().language;
-      return null;
-    }
+    codeLanguages: getCodeLanguage
   });
 }

@@ -165,14 +165,13 @@ import {
   redo,
   isolateHistory
 } from '@codemirror/commands';
-import { oneDarkHighlightStyle } from '@codemirror/theme-one-dark';
 import {
   syntaxHighlighting,
-  defaultHighlightStyle,
   bracketMatching,
   ensureSyntaxTree,
   syntaxTree
 } from '@codemirror/language';
+import { markdownHighlightStyle } from '@/utils/markdown-language';
 import {
   search,
   SearchQuery,
@@ -569,9 +568,7 @@ function extensions(): Extension[] {
     }),
     themeCompartment.of([
       EditorView.theme({}, { dark: props.dark }),
-      syntaxHighlighting(
-        props.dark ? oneDarkHighlightStyle : defaultHighlightStyle
-      )
+      syntaxHighlighting(markdownHighlightStyle(props.dark))
     ]),
     modeCompartment.of(previewExtension()),
     editableCompartment.of([
@@ -1683,9 +1680,7 @@ watch(
     view?.dispatch({
       effects: themeCompartment.reconfigure([
         EditorView.theme({}, { dark: props.dark }),
-        syntaxHighlighting(
-          props.dark ? oneDarkHighlightStyle : defaultHighlightStyle
-        )
+        syntaxHighlighting(markdownHighlightStyle(props.dark))
       ])
     })
 );

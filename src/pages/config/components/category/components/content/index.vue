@@ -178,6 +178,8 @@
             ref="codeMirrorEditorRef"
             :key="'code-editor'"
             :code="state.editorContent"
+            :language="storedSnippetLanguage"
+            :tags="state.tags"
             :current-fragment-id="state.currentContent?.id"
             :codeStyle="{ height: '100%' }"
             background="var(--editor-surface-bg)"
@@ -318,6 +320,7 @@ import {
   FRAGMENT_TYPE_CONVERSION_REQUEST_EVENT,
   type FragmentTypeConversionRequestDetail
 } from '@/utils/fragmentTypeConversion';
+import { resolveSnippetLanguage } from '@/utils/fragmentLanguage';
 import {
   FRAGMENT_CATEGORY_MOVE_REQUEST_EVENT,
   type FragmentCategoryMoveRequestDetail
@@ -577,11 +580,22 @@ const goBackToContentList = async (): Promise<void> => {
 
 const getContentMetadata = (): FragmentMetadata => {
   const metadata = { ...(state.currentContent?.metadata || {}) };
-  delete metadata.language;
   delete metadata.framework;
   delete metadata.kind;
   return metadata;
 };
+
+const storedSnippetLanguage = computed(() => {
+  const language = state.currentContent?.metadata?.language;
+  return typeof language === 'string' ? language : undefined;
+});
+const snippetLanguage = computed(() =>
+  resolveSnippetLanguage(
+    state.editorContent,
+    storedSnippetLanguage.value,
+    state.tags
+  )
+);
 
 defineOptions({
   name: 'Content'
@@ -853,6 +867,7 @@ const getEditorMetadata = (): FragmentMetadata => {
     // 代码片段元数据
     return {
       ...metadata,
+      language: snippetLanguage.value,
       updatedAt: new Date().toISOString()
     };
   }
@@ -924,9 +939,18 @@ const performSaveNow = async (
     currentContentHash !== state.lastSavedContentHash;
 
   const contentChanged = normalizedContentChanged && hashChangedFromLastSaved;
+  const languageChanged =
+    options.notifySaved &&
+    editorType === 'code' &&
+    snippetLanguage.value !== storedSnippetLanguage.value;
 
   // 如果标题、正文、标签和元数据都没有变化，则跳过保存（不更新 modified 时间）
-  if (!titleChanged && !contentChanged && !state.contentChanged) {
+  if (
+    !titleChanged &&
+    !contentChanged &&
+    !state.contentChanged &&
+    !languageChanged
+  ) {
     logger.info('[performSave] 内容无变化，跳过保存');
     if (options.notifySaved) modal.success(t('category.saveSuccess'));
     return;
@@ -1390,12 +1414,12 @@ const handleFragmentTypeConversionRequest = (event: Event): void => {
       beginEditorLoading();
 
       const sourceType = currentEditorType.value || 'code';
-      const language = state.currentContent?.metadata?.language;
+      const sourceContent = state.editorContent;
       const convertedContent = convertFragmentContent(
-        state.editorContent,
+        sourceContent,
         sourceType,
         detail.targetType,
-        typeof language === 'string' ? language : undefined
+        snippetLanguage.value
       );
       const converted = await convertFragmentType(
         currentContentId,
@@ -1403,6 +1427,7 @@ const handleFragmentTypeConversionRequest = (event: Event): void => {
         {
           title: state.title,
           content: convertedContent,
+          sourceContent,
           metadata: state.currentContent?.metadata,
           tags: state.tags
         },

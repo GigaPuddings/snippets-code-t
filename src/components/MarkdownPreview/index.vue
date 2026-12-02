@@ -10,8 +10,7 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
-import { defaultHighlightStyle } from '@codemirror/language';
-import { oneDarkHighlightStyle } from '@codemirror/theme-one-dark';
+import { markdownHighlightStyle } from '@/utils/markdown-language';
 import { getWorkspaceRoot } from '@/api/markdown';
 import {
   DEFAULT_ATTACHMENT_CONFIG,
@@ -95,10 +94,7 @@ watch(
     if (cancelled || !host.value) return;
     cleanups.push(
       observePreviewCodeBlocks(host.value, (code) => {
-        highlightCodeElement(
-          code,
-          props.dark ? oneDarkHighlightStyle : defaultHighlightStyle
-        );
+        highlightCodeElement(code, markdownHighlightStyle(props.dark));
       })
     );
     host.value.querySelectorAll('pre').forEach((pre) => {

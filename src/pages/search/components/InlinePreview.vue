@@ -289,6 +289,8 @@
           >
             <CodeMirrorEditor
               :code="previewContent || displayContent"
+              :language="snippetLanguage"
+              :tags="props.item?.tags"
               :dark="isDark"
               :disabled="true"
               :autoDestroy="true"
@@ -376,6 +378,10 @@ const isDark = computed(() => store.effectiveDark);
 const itemMetadata = computed<Record<string, unknown>>(
   () => props.item?.metadata ?? {}
 );
+const snippetLanguage = computed(() => {
+  const language = itemMetadata.value.language;
+  return typeof language === 'string' ? language : undefined;
+});
 const displayTitle = computed(
   () => props.item?.title?.trim() || getFallbackTitle(props.item)
 );

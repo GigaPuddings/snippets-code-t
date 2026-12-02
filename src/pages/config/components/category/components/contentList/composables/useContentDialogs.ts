@@ -29,6 +29,7 @@ import {
   requestOpenFragmentTypeConversion,
   type FragmentType
 } from '@/utils/fragmentTypeConversion';
+import { resolveSnippetLanguage } from '@/utils/fragmentLanguage';
 import { requestOpenFragmentCategoryMove } from '@/utils/fragmentCategoryMove';
 import {
   contentEditorKey,
@@ -198,6 +199,10 @@ export function useContentDialogs(): UseContentDialogsReturn {
     if (openedEditor) return editOpenContent(openedEditor);
 
     const tags = replaceFragmentTag(file.tags, source, target);
+    const language =
+      tags && file.type === 'code'
+        ? resolveSnippetLanguage(file.content, file.language, tags)
+        : file.language;
     if (tags) {
       if (
         (route.params.id && getConfigContentPath(route.params.id) === path) ||
@@ -211,7 +216,7 @@ export function useContentDialogs(): UseContentDialogsReturn {
         undefined,
         {
           tags,
-          language: file.language,
+          language,
           framework: file.framework,
           kind: file.kind
         },
@@ -222,7 +227,10 @@ export function useContentDialogs(): UseContentDialogsReturn {
     const updated = store.contents.find(
       (item) => getConfigContentPath(item.id) === path
     );
-    if (updated) updated.tags = tags ?? parseTags(file.tags) ?? [];
+    if (updated) {
+      updated.tags = tags ?? parseTags(file.tags) ?? [];
+      if (language) updated.metadata = { ...updated.metadata, language };
+    }
   };
 
   const changeContentTags = async (
@@ -748,7 +756,11 @@ export function useContentDialogs(): UseContentDialogsReturn {
           latest.content,
           latest.type || 'code',
           targetType,
-          typeof language === 'string' ? language : undefined
+          resolveSnippetLanguage(
+            latest.content,
+            typeof language === 'string' ? language : undefined,
+            latest.tags
+          )
         );
         converted = await convertFragmentType(target.id, targetType, {
           content: convertedContent

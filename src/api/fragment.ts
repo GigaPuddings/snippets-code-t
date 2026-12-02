@@ -6,6 +6,7 @@ import { syncAttachmentsOnRename } from '@/plugins/attachments/api';
 import { applyFilter } from '@/utils/filterEngine';
 import { parseSearchText } from '@/utils/searchParser';
 import { logger } from '@/utils/logger';
+import { resolveSnippetLanguage } from '@/utils/fragmentLanguage';
 import {
   buildFragmentTypeConversionUpdate,
   type ConvertFragmentTypeUpdates
@@ -367,6 +368,13 @@ export async function addFragment(params?: AddFragmentParams): Promise<string> {
       framework: params?.metadata?.framework as string | undefined,
       kind: params?.metadata?.kind as string | undefined
     };
+    if (metadata.type === 'code') {
+      metadata.language = resolveSnippetLanguage(
+        '',
+        metadata.language,
+        metadata.tags
+      );
+    }
 
     // 创建文件
     const filePath = await markdownApi.createMarkdownFile(
@@ -498,7 +506,14 @@ export async function editFragment(
           ...(params.preserveFilename ? {} : { title: params.title }),
           tags: params.tags || [],
           ...(params.fragmentType ? { type: params.fragmentType } : {}),
-          language: params.metadata?.language as string | undefined,
+          language:
+            params.fragmentType === 'code'
+              ? resolveSnippetLanguage(
+                  params.content,
+                  params.metadata?.language,
+                  params.tags
+                )
+              : params.metadata?.language,
           framework: params.metadata?.framework as string | undefined,
           kind: params.metadata?.kind as string | undefined
         },
@@ -549,7 +564,7 @@ export async function editFragment(
     const metadata: Partial<MarkdownFile> = {
       title: params.title,
       tags: params.tags || [],
-      language: params.metadata?.language as string | undefined,
+      language: params.metadata?.language ?? currentFile.language,
       framework: params.metadata?.framework as string | undefined,
       kind: params.metadata?.kind as string | undefined
     };
@@ -557,6 +572,13 @@ export async function editFragment(
     // 只有在明确传递了 fragmentType 时才更新类型
     if (params.fragmentType !== undefined) {
       metadata.type = params.fragmentType === 'note' ? 'note' : 'code';
+    }
+    if ((metadata.type ?? currentFile.type) === 'code') {
+      metadata.language = resolveSnippetLanguage(
+        updatedContent,
+        metadata.language,
+        metadata.tags
+      );
     }
 
     // 更新文件内容和元数据（可能返回新路径）
