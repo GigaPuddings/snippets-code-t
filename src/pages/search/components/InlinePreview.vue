@@ -12,9 +12,10 @@
               : t('searchResult.navigate')
           }}
         </span>
-        <h2 class="break-words text-ui font-medium text-search">
-          {{ item.title }}
-        </h2>
+        <h2
+          class="search-preview-title break-words text-ui font-medium text-search"
+          v-html="getDisplayTitle(item)"
+        ></h2>
         <span
           v-if="item.updated_at"
           class="text-ui-caption text-search-secondary"
@@ -160,7 +161,11 @@
             <span v-else>{{ heroFallbackText }}</span>
           </div>
           <div class="header-meta">
-            <div class="title" :title="previewTitle">{{ previewTitle }}</div>
+            <div
+              class="title search-preview-title"
+              :title="previewTitle"
+              v-html="getDisplayTitle(item, previewTitle)"
+            ></div>
             <div class="subtitle" :title="previewSubtitle">
               {{ previewSubtitle }}
             </div>
@@ -231,7 +236,10 @@
       <template v-else>
         <div v-if="canPreview" class="preview-expanded-header">
           <div class="expanded-title-wrap">
-            <div class="expanded-title">{{ displayTitle }}</div>
+            <div
+              class="expanded-title search-preview-title"
+              v-html="getDisplayTitle(item, displayTitle)"
+            ></div>
             <div class="expanded-subtitle" :title="previewSubtitle">
               {{ previewSubtitle }}
             </div>
@@ -349,6 +357,7 @@ import type { ContentType } from '@/types/models';
 import CodeMirrorEditor from '@/components/CodeMirrorEditor/index.vue';
 import MarkdownPreview from '@/components/MarkdownPreview/index.vue';
 import { getSearchResultIcon } from '../composables/useSearchResultIcon';
+import { useSearchResultDisplay } from '../composables/useSearchResultDisplay';
 import { getPrimarySearchHistoryKey } from '@/search/ranking';
 import { CustomButton } from '@/components/UI';
 import { formatDate, formatTime } from '@/utils/time-format';
@@ -366,6 +375,7 @@ const props = defineProps<{
 defineEmits<{ primaryAction: [item: ContentType] }>();
 
 const { t, te, locale } = useI18n();
+const { getDisplayTitle } = useSearchResultDisplay(() => props.searchQuery, t);
 const store = useConfigurationStore();
 const isPreviewVisible = ref(false);
 
@@ -1148,6 +1158,10 @@ function formatDateText(value: unknown): string {
 </script>
 
 <style lang="scss" scoped>
+.search-preview-title :deep(.highlight) {
+  @apply rounded-sm bg-search-highlight font-semibold text-search-accent;
+}
+
 .preview-panel {
   @apply bg-search px-2 pt-2 h-full min-h-0 flex flex-col overflow-hidden;
 

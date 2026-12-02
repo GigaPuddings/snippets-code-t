@@ -60,41 +60,19 @@ export function useSearchResultDisplay(
   const getDefaultTitle = (item: ContentType): string =>
     item.title || item.content.split('/')[2] || item.content;
 
-  const isSingleWordText = (text: string): boolean =>
-    !/[\s\-_/|.,:;()[\]{}]/.test(text.trim());
-
-  const isNonHighlightResult = (item: ContentType): boolean => {
-    return getRawSearchResultId(item) === 'url-open';
+  const getHighlightedText = (item: ContentType, text: string): string => {
+    const isHistory =
+      typeof item.id === 'string' && item.id.startsWith('history-');
+    if (getRawSearchResultId(item) === 'url-open' || isHistory) {
+      return escapeHtml(text);
+    }
+    return highlightText(text, searchQuery());
   };
 
-  const isHistoryLikeResult = (item: ContentType): boolean => {
-    return typeof item.id === 'string' && item.id.startsWith('history-');
-  };
-
-  const shouldHighlightTitle = (item: ContentType, title: string): boolean => {
-    if (!searchQuery()?.trim() || !title.trim()) return false;
-    if (isNonHighlightResult(item) || isHistoryLikeResult(item)) return false;
-    if (item.summarize === 'app' || item.summarize === 'search') return true;
-    if (item.summarize === 'bookmark' || item.type === 'note') return true;
-    return !isSingleWordText(title);
-  };
-
-  const shouldHighlightContent = (
+  const getDisplayTitle = (
     item: ContentType,
-    content: string
-  ): boolean => {
-    if (!searchQuery()?.trim() || !content.trim()) return false;
-    if (isNonHighlightResult(item) || isHistoryLikeResult(item)) return false;
-    if (item.type === 'note' || item.summarize === 'bookmark') return true;
-    return !isSingleWordText(content) || content.trim().length > 12;
-  };
-
-  const getDisplayTitle = (item: ContentType): string => {
-    const title = getDefaultTitle(item);
-    return shouldHighlightTitle(item, title)
-      ? highlightText(title, searchQuery())
-      : escapeHtml(title);
-  };
+    title = getDefaultTitle(item)
+  ): string => getHighlightedText(item, title);
 
   const getDisplayContentHighlighted = (
     item: ContentType,
@@ -112,7 +90,8 @@ export function useSearchResultDisplay(
     }
     if (item.searchAction) {
       const prefix = `${getTypeLabel(item)} · `;
-      return escapeHtml(
+      return getHighlightedText(
+        item,
         !includeTypeLabel && item.content.startsWith(prefix)
           ? item.content.slice(prefix.length)
           : item.content
@@ -122,10 +101,7 @@ export function useSearchResultDisplay(
       return `<span class="url-display">${escapeHtml(item.content)}</span>`;
     }
 
-    const content = getBookmarkResultContent(item, t);
-    return shouldHighlightContent(item, content)
-      ? highlightText(content, searchQuery())
-      : escapeHtml(content);
+    return getHighlightedText(item, getBookmarkResultContent(item, t));
   };
 
   const getTypeLabel = (item: ContentType): string => {

@@ -41,105 +41,18 @@ export function escapeHtml(text: string): string {
  * @returns 带高亮标记的 HTML 字符串
  */
 export function highlightText(text: string, query?: string): string {
-  const minHighlightLength = 2;
+  const keyword = query?.trim();
+  if (!text || !keyword) return escapeHtml(text);
 
-  if (!text || !query?.trim()) {
-    return escapeHtml(text || '');
+  const literal = keyword.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+  let html = '';
+  let offset = 0;
+  for (const match of text.matchAll(new RegExp(literal, 'giu'))) {
+    html += escapeHtml(text.slice(offset, match.index));
+    html += '<span class="highlight">' + escapeHtml(match[0]) + '</span>';
+    offset = match.index + match[0].length;
   }
-
-  const escapedText = escapeHtml(text);
-  const queryTrimmed = query.trim();
-  const queryChars = Array.from(queryTrimmed).filter(
-    (char) => !/\s/.test(char)
-  );
-
-  if (queryChars.length < minHighlightLength) {
-    return escapedText;
-  }
-
-  const textLower = text.toLowerCase();
-  const queryLower = queryTrimmed.toLowerCase();
-  const matchIndex = textLower.indexOf(queryLower);
-
-  if (matchIndex === -1) {
-    const textChars = Array.from(text);
-    const normalizedQueryChars = Array.from(queryLower).filter(
-      (char) => !/\s/.test(char)
-    );
-    const matchedIndexes = new Set<number>();
-    let queryIndex = 0;
-
-    if (normalizedQueryChars.length === 0) {
-      return escapedText;
-    }
-
-    for (
-      let index = 0;
-      index < textChars.length && queryIndex < normalizedQueryChars.length;
-      index += 1
-    ) {
-      if (textChars[index].toLowerCase() === normalizedQueryChars[queryIndex]) {
-        matchedIndexes.add(index);
-        queryIndex += 1;
-      }
-    }
-
-    if (queryIndex !== normalizedQueryChars.length) {
-      return escapedText;
-    }
-
-    const highlightIndexes = new Set<number>();
-    let runStart: number | null = null;
-
-    for (let index = 0; index <= textChars.length; index += 1) {
-      if (matchedIndexes.has(index)) {
-        runStart ??= index;
-        continue;
-      }
-
-      if (runStart != null && index - runStart >= minHighlightLength) {
-        for (let matchIndex = runStart; matchIndex < index; matchIndex += 1) {
-          highlightIndexes.add(matchIndex);
-        }
-      }
-      runStart = null;
-    }
-
-    if (highlightIndexes.size === 0) {
-      return escapedText;
-    }
-
-    let result = '';
-    let highlighted = false;
-
-    for (let index = 0; index < textChars.length; index += 1) {
-      const shouldHighlight = highlightIndexes.has(index);
-
-      if (shouldHighlight && !highlighted) {
-        result += '<span class="highlight">';
-        highlighted = true;
-      } else if (!shouldHighlight && highlighted) {
-        result += '</span>';
-        highlighted = false;
-      }
-
-      result += escapeHtml(textChars[index]);
-    }
-
-    if (highlighted) {
-      result += '</span>';
-    }
-
-    return result;
-  }
-
-  const before = escapeHtml(text.slice(0, matchIndex));
-  const match = escapeHtml(
-    text.slice(matchIndex, matchIndex + queryTrimmed.length)
-  );
-  const after = escapeHtml(text.slice(matchIndex + queryTrimmed.length));
-
-  return `${before}<span class="highlight">${match}</span>${after}`;
+  return html + escapeHtml(text.slice(offset));
 }
 
 /**

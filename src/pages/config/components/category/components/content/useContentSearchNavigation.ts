@@ -1,3 +1,5 @@
+import { SearchQuery } from '@codemirror/search';
+import type { EditorView } from '@codemirror/view';
 import { watch, type Ref } from 'vue';
 import { useConfigQuickSearch } from '@/composables/useConfigQuickSearch';
 
@@ -5,7 +7,12 @@ import { useConfigQuickSearch } from '@/composables/useConfigQuickSearch';
 export function useContentSearchNavigation(
   path: Readonly<Ref<string>>,
   ready: Readonly<Ref<boolean>>,
-  editor: Readonly<Ref<{ openSearch: (text: string) => void } | null>>
+  editor: Readonly<
+    Ref<{
+      getView: () => Pick<EditorView, 'state'> | undefined;
+      openSearch: (text: string) => void;
+    } | null>
+  >
 ): void {
   const { pendingContentSearch, clearContentSearch } = useConfigQuickSearch();
   watch(
@@ -18,8 +25,14 @@ export function useContentSearchNavigation(
         !currentEditor
       )
         return;
+      const view = currentEditor.getView();
+      if (!view) return;
       clearContentSearch();
-      currentEditor.openSearch(request.text);
+      // Match the actual editor document using the same literal search as Ctrl+F.
+      const query = new SearchQuery({ search: request.text, literal: true });
+      if (!query.getCursor(view.state).next().done) {
+        currentEditor.openSearch(request.text);
+      }
     },
     { flush: 'post', immediate: true }
   );
