@@ -1,4 +1,5 @@
 import i18n from '@/i18n';
+import { isLocalAiModelUnavailableError } from '@/api/localAi';
 import { usePluginStore } from '@/store/plugins';
 import { recognizeImageWithLocalAi, type AiOcrResult } from './aiOcr';
 import {
@@ -21,6 +22,12 @@ export const requireScreenshotPlugin = async (
 };
 
 export const screenshotCapabilityError = (message: string): string | null => {
+  if (isLocalAiModelUnavailableError(message)) {
+    return i18n.global.t(
+      'localAi.noAvailableModel',
+      'No local AI model is available. Select a GGUF model folder in Settings → Local AI.'
+    );
+  }
   const id = message.match(
     /OPTIONAL_PLUGIN_UNAVAILABLE:(translation|local-ai)/
   )?.[1];
@@ -87,7 +94,11 @@ export const recognizeScreenshotText = async (
     const result = chooseTranscript(ai, rapid);
     if (result) return result;
     if (rapid || ai) throw new Error(i18n.global.t('pin.noTextRecognized'));
-    if (screenshotCapabilityError(aiError)) {
+    const capabilityError = screenshotCapabilityError(aiError);
+    if (capabilityError && isLocalAiModelUnavailableError(aiError)) {
+      throw new Error(capabilityError);
+    }
+    if (capabilityError) {
       throw new Error(
         i18n.global.te('plugins.screenshot.ocrInstallHint')
           ? i18n.global.t('plugins.screenshot.ocrInstallHint')

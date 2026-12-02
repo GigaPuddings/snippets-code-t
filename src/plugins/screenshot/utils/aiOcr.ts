@@ -1,4 +1,4 @@
-import { getLocalAiConfig, scanLocalAiModels } from '@/api/localAi';
+import { LOCAL_AI_MODEL_UNAVAILABLE, scanLocalAiModels } from '@/api/localAi';
 import {
   streamChatWithAi,
   createAiChatStreamRequestId,
@@ -41,8 +41,10 @@ export const recognizeImageWithLocalAi = async (
   language: string,
   signal: AbortSignal
 ): Promise<AiOcrResult> => {
-  const config = await getLocalAiConfig();
-  const modelScan = await scanLocalAiModels(config);
+  const modelScan = await scanLocalAiModels();
+  if (!modelScan.selectedModelPath) {
+    throw new Error(LOCAL_AI_MODEL_UNAVAILABLE);
+  }
   if (!modelScan.selectedMmprojPath) {
     throw new Error('AI_OCR_VISION_MODEL_UNAVAILABLE');
   }

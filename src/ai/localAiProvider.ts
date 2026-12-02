@@ -1,7 +1,9 @@
 import {
   cancelLocalAiChatStream,
   chatWithLocalAi,
+  getLocalAiRuntimeStatus,
   getLocalAiStatus,
+  scanLocalAiModels,
   startLocalAiService,
   streamChatWithLocalAi,
   translateWithLocalAi,
@@ -9,6 +11,7 @@ import {
   type LocalAiMessage,
   type LocalAiServiceStatus
 } from '@/api/localAi';
+import i18n from '@/i18n';
 import { formatAiRequestContext } from './context';
 import type {
   AiChatRequest,
@@ -47,17 +50,37 @@ const fileNameFromPath = (path: string | null | undefined): string => {
   return path.split(/[\\/]/).filter(Boolean).pop() || '';
 };
 
-const toProviderStatus = (status: LocalAiServiceStatus): AiProviderStatus => ({
-  providerId: LOCAL_AI_PROVIDER_ID,
-  available: status.healthy || status.running || !status.lastError,
-  running: status.running,
-  healthy: status.healthy,
-  modelName: fileNameFromPath(status.modelPath),
-  modelPath: status.modelPath,
-  runtimePath: status.runtimePath,
-  baseUrl: status.baseUrl,
-  lastError: status.lastError
-});
+const toProviderStatus = async (
+  status: LocalAiServiceStatus
+): Promise<AiProviderStatus> => {
+  const [scan, runtimeAvailable] = await Promise.all([
+    status.modelScan ?? scanLocalAiModels(),
+    status.runtimeAvailable ??
+      getLocalAiRuntimeStatus().then((runtime) => runtime.available)
+  ]);
+  const modelPath = scan.selectedModelPath ?? undefined;
+  return {
+    providerId: LOCAL_AI_PROVIDER_ID,
+    available: Boolean(modelPath && runtimeAvailable),
+    running: status.running,
+    healthy: status.healthy,
+    stoppedForIdle: status.stoppedForIdle,
+    autoStartOnRequest: status.autoStartOnRequest,
+    modelAvailable: Boolean(modelPath),
+    modelName: fileNameFromPath(modelPath),
+    modelPath,
+    runtimePath: status.runtimePath,
+    baseUrl: status.baseUrl,
+    lastError: modelPath
+      ? runtimeAvailable
+        ? status.lastError
+        : i18n.global.t('localAi.runtimeMissing')
+      : i18n.global.t(
+          'localAi.noAvailableModel',
+          'No local AI model is available. Select a GGUF model folder in Settings → Local AI.'
+        )
+  };
+};
 
 const localAiContextMessage = (
   context: AiRequestContext | null | undefined
@@ -143,7 +166,7 @@ export const localAiProvider: AiProvider = {
   priority: 100,
   async getStatus() {
     try {
-      return toProviderStatus(await getLocalAiStatus());
+      return await toProviderStatus(await getLocalAiStatus());
     } catch (error) {
       return {
         providerId: LOCAL_AI_PROVIDER_ID,

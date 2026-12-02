@@ -43,7 +43,7 @@
   "entry": {
     "frontend": "dist/frontend.js",
     "styles": [
-      "dist/assets/runtime-entry-BQti4CsB.css"
+      "dist/assets/runtime-entry-fxeMF47e.css"
     ]
   },
   "minAppVersion": "2.2.17",

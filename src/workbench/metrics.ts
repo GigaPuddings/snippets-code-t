@@ -8,18 +8,35 @@ import type {
 type MetricDetails = Omit<WorkbenchMetric, 'id' | 'label'>;
 
 function describeAiServices(
-  { healthy, providers }: WorkbenchAiSummary,
+  {
+    available,
+    providers,
+    unavailable,
+    idle,
+    idleRequiresStart,
+    localModelMissing
+  }: WorkbenchAiSummary,
   t: WorkbenchTranslator
 ): MetricDetails {
-  const warning = providers
-    ? 'settings.workbench.status.attention'
-    : 'workbenchHome.needsSetup';
+  const detail = localModelMissing
+    ? t('localAi.noAvailableModel')
+    : idle
+      ? t(
+          idleRequiresStart
+            ? 'settings.workbench.metrics.aiIdleManual'
+            : 'settings.workbench.metrics.aiIdle'
+        )
+      : t('workbenchHome.available', { count: available });
   return {
-    value: healthy,
+    value: available,
     meta: t('settings.workbench.metrics.aiProvidersMeta', { total: providers }),
-    detail: t('workbenchHome.available', { count: healthy }),
-    tone: healthy ? 'success' : 'warning',
-    badge: healthy ? undefined : t(warning)
+    detail,
+    tone: available && !unavailable ? 'success' : 'warning',
+    badge: unavailable
+      ? t('settings.workbench.status.attention')
+      : providers
+        ? undefined
+        : t('workbenchHome.needsSetup')
   };
 }
 

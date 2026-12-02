@@ -1,3 +1,4 @@
+import type { AiProviderStatus } from '@/ai';
 import type {
   CapabilityItem,
   WorkbenchStatus,
@@ -14,6 +15,7 @@ interface CapabilityConfig {
 export interface WorkbenchCapabilityRuntime {
   isInstalled: (pluginId: string) => boolean;
   isEnabled: (pluginId: string) => boolean;
+  localAiStatus?: AiProviderStatus;
   resourceStatusByPluginId: Record<string, { available?: boolean } | undefined>;
 }
 
@@ -78,17 +80,22 @@ const buildCapabilityItem = (
 ): CapabilityItem => {
   const installed = runtime.isInstalled(config.pluginId);
   const enabled = runtime.isEnabled(config.pluginId);
+  const localAi =
+    config.pluginId === 'local-ai' ? runtime.localAiStatus : undefined;
   const resourceStatus = config.resourceStatusPluginId
     ? runtime.resourceStatusByPluginId[config.resourceStatusPluginId]
     : undefined;
-  const resourceMissing = resourceStatus?.available === false;
+  const resourceMissing = (localAi ?? resourceStatus)?.available === false;
   const status = capabilityStatus(installed, enabled, resourceMissing);
 
   return {
     id: config.id,
     label: t(`settings.workbench.capabilities.${config.labelKey}`),
     status,
-    meta: capabilityMeta(t, installed, enabled, resourceMissing)
+    meta:
+      installed && enabled && localAi?.modelAvailable === false
+        ? t('localAi.noAvailableModel')
+        : capabilityMeta(t, installed, enabled, resourceMissing)
   };
 };
 

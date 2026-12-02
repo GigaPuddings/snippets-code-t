@@ -1,6 +1,7 @@
 import {
   aiProviderRegistry,
   ensureBuiltinAiProvidersRegistered,
+  localAiProvider,
   type AiChatRequest,
   type AiChatResponse,
   type AiChatStreamDeltaHandler,
@@ -69,8 +70,13 @@ export const registerPluginAiProvider = (
   provider: RuntimeAiProviderRegistration
 ): void => {
   const providerId = provider.id.trim();
-  const getStatus = provider.getStatus;
-  const start = provider.start;
+  // Installed Local AI runtimes can be older than the host.
+  const statusProvider =
+    pluginId === localAiProvider.pluginId && providerId === localAiProvider.id
+      ? localAiProvider
+      : provider;
+  const getStatus = statusProvider.getStatus;
+  const start = statusProvider.start;
   const streamChat = provider.streamChat;
   const cancelChatStream = provider.cancelChatStream;
   const translate = provider.translate;

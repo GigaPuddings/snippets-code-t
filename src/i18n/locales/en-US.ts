@@ -229,7 +229,9 @@ export default {
         searchSources: 'Search Sources',
         searchSourcesMeta: '{failed} failed',
         aiProviders: 'Available AI Providers',
-        aiProvidersMeta: '{total} registered'
+        aiProvidersMeta: '{total} registered',
+        aiIdle: 'Local AI stopped when idle and starts on demand',
+        aiIdleManual: 'Local AI stopped when idle. Start it in Settings'
       },
       layers: {
         workspace: 'Workspace',
@@ -247,7 +249,7 @@ export default {
         enabled: 'Enabled',
         surfaces: 'Surfaces',
         providers: 'Providers',
-        healthy: 'Healthy',
+        runningHealthy: 'Running and healthy',
         capabilities: 'Capabilities'
       },
       actions: {
@@ -3042,9 +3044,13 @@ export default {
     runtimeMissing: 'Runtime missing',
     modelReady: 'Model ready',
     modelMissing: 'Main model missing',
+    noAvailableModel:
+      'No local AI model is available. Open Settings → Local AI, select a folder containing GGUF files, and choose a main model.',
+    detectModels: 'Detect Models',
     serviceHealthy: 'Service running',
     serviceStarting: 'Service starting',
     serviceStopped: 'Service stopped',
+    serviceIdleStopped: 'Service stopped due to inactivity',
     refreshFailed: 'Refresh failed',
     configSaved: 'Local AI config saved',
     configSaveFailed: 'Save failed',

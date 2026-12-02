@@ -6,6 +6,22 @@ import {
   PENDING_LOCAL_AI_PROMPT_STORAGE_KEY
 } from '@/plugins/local-ai/promptTransfer';
 
+export const LOCAL_AI_MODEL_UNAVAILABLE = 'LOCAL_AI_MODEL_UNAVAILABLE';
+
+export function isLocalAiModelUnavailableError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  // Native commands return displayable strings, including on older hosts.
+  return [
+    LOCAL_AI_MODEL_UNAVAILABLE,
+    '暂无可用的本地 AI 模型',
+    'No local AI model is available',
+    '请先在本地 AI 设置中选择模型目录和主模型',
+    '模型目录不存在',
+    '未找到主模型 GGUF 文件',
+    '主模型文件不存在'
+  ].some((reason) => message.includes(reason));
+}
+
 /** Share the native new-conversation queue used by the tray, even on cold starts. */
 export async function openNewLocalAiChat(prompt = ''): Promise<void> {
   const context = prompt.trim();
@@ -77,6 +93,10 @@ export interface LocalAiModelScan {
 export interface LocalAiServiceStatus {
   running: boolean;
   healthy: boolean;
+  stoppedForIdle?: boolean;
+  autoStartOnRequest?: boolean;
+  modelScan?: LocalAiModelScan;
+  runtimeAvailable?: boolean;
   pid?: number;
   baseUrl: string;
   modelPath?: string;

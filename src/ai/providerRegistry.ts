@@ -82,6 +82,9 @@ export interface AiProviderStatus {
   available: boolean;
   running?: boolean;
   healthy?: boolean;
+  stoppedForIdle?: boolean;
+  autoStartOnRequest?: boolean;
+  modelAvailable?: boolean;
   modelName?: string;
   modelPath?: string;
   runtimePath?: string;

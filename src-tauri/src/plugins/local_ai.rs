@@ -161,6 +161,10 @@ pub struct LocalAiModelScan {
 pub struct LocalAiServiceStatus {
     pub running: bool,
     pub healthy: bool,
+    pub stopped_for_idle: bool,
+    pub auto_start_on_request: bool,
+    pub model_scan: LocalAiModelScan,
+    pub runtime_available: bool,
     pub pid: Option<u32>,
     pub base_url: String,
     pub model_path: Option<String>,
@@ -317,12 +321,14 @@ pub struct LocalAiChatStreamPayload {
 struct LocalAiServiceState {
     child: Option<Child>,
     config: Option<LocalAiConfig>,
-    model_path: Option<String>,
+    model_path: Option<PathBuf>,
+    mmproj_path: Option<PathBuf>,
     runtime_path: Option<String>,
     command_line: Option<String>,
     last_activity: Option<Instant>,
     active_requests: usize,
     last_error: Option<String>,
+    stopped_for_idle: bool,
 }
 
 struct LocalAiRequestGuard;
@@ -521,8 +527,17 @@ fn candidate_runtime_paths(
         }
     }
 
-    paths.push((PathBuf::from("llama-server"), "PATH".to_string()));
-    paths.push((PathBuf::from("llama-server.exe"), "PATH".to_string()));
+    let search_dirs = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .into_iter()
+        .chain(std::env::current_dir().ok());
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    paths.extend(
+        search_dirs
+            .chain(std::env::split_paths(&path))
+            .map(|dir| (dir.join("llama-server.exe"), "PATH".to_string())),
+    );
     paths
 }
 
@@ -535,7 +550,8 @@ fn find_llama_server(
 
     for (path, source) in candidates {
         searched_paths.push(display_path(&path));
-        if source == "PATH" || path.is_file() {
+        if path.is_file() {
+            let path = std::path::absolute(&path).unwrap_or(path);
             return (Some((path, source)), searched_paths);
         }
     }
@@ -558,39 +574,24 @@ fn is_mmproj_file(path: &Path) -> bool {
 }
 
 fn scan_model_dir(config: &LocalAiConfig) -> LocalAiModelScan {
-    let configured_model_path = config
-        .model_path
-        .as_ref()
-        .filter(|path| Path::new(path.as_str()).is_file())
-        .cloned();
-    let configured_mmproj_path = config
-        .mmproj_path
-        .as_ref()
-        .filter(|path| Path::new(path.as_str()).is_file())
-        .cloned();
-    let model_dir = PathBuf::from(&config.model_dir);
-    if config.model_dir.trim().is_empty() || !model_dir.is_dir() {
-        let message = if configured_model_path.is_some() {
-            None
-        } else if config.model_dir.trim().is_empty() {
-            Some("请先在本地 AI 设置中选择模型目录和主模型".to_string())
-        } else {
-            Some("模型目录不存在，请在本地 AI 设置中重新选择".to_string())
-        };
-        return LocalAiModelScan {
-            model_dir: config.model_dir.clone(),
-            exists: false,
-            main_models: Vec::new(),
-            mmproj_models: Vec::new(),
-            selected_model_path: configured_model_path,
-            selected_mmproj_path: configured_mmproj_path,
-            message,
-        };
-    }
-
+    let model_dir = config.model_dir.trim();
+    let directory = Path::new(model_dir);
+    let exists = !model_dir.is_empty() && directory.is_dir();
     let mut main_models = Vec::new();
     let mut mmproj_models = Vec::new();
-    if let Ok(entries) = fs::read_dir(&model_dir) {
+    if model_dir.is_empty() {
+        // Older configurations can contain standalone file paths without a directory.
+        for (configured, projector, models) in [
+            (&config.model_path, false, &mut main_models),
+            (&config.mmproj_path, true, &mut mmproj_models),
+        ] {
+            if let Some(path) = configured.as_deref().map(str::trim).map(Path::new) {
+                if path.is_file() && is_gguf_file(path) && is_mmproj_file(path) == projector {
+                    models.push(display_path(path));
+                }
+            }
+        }
+    } else if let Ok(entries) = fs::read_dir(directory) {
         for entry in entries.flatten() {
             let path = entry.path();
             if !path.is_file() || !is_gguf_file(&path) {
@@ -606,17 +607,23 @@ fn scan_model_dir(config: &LocalAiConfig) -> LocalAiModelScan {
     main_models.sort();
     mmproj_models.sort();
 
-    let selected_model_path = configured_model_path.or_else(|| main_models.first().cloned());
-    let selected_mmproj_path = configured_mmproj_path.or_else(|| mmproj_models.first().cloned());
-    let message = if selected_model_path.is_none() {
-        Some("未找到主模型 GGUF 文件；下载中的 .part 文件不会被加载".to_string())
-    } else {
+    let selected_model_path = select_scanned_model(&main_models, config.model_path.as_deref());
+    let selected_mmproj_path = select_scanned_model(&mmproj_models, config.mmproj_path.as_deref());
+    let message = if selected_model_path.is_some() {
         None
+    } else if model_dir.is_empty() {
+        Some("请先在本地 AI 设置中选择模型目录和主模型".to_string())
+    } else if !exists {
+        Some("模型目录不存在，请在本地 AI 设置中重新选择".to_string())
+    } else if !main_models.is_empty() {
+        Some("请选择要使用的主模型".to_string())
+    } else {
+        Some("未找到主模型 GGUF 文件；下载中的 .part 文件不会被加载".to_string())
     };
 
     LocalAiModelScan {
-        model_dir: config.model_dir.clone(),
-        exists: true,
+        model_dir: model_dir.to_string(),
+        exists,
         main_models,
         mmproj_models,
         selected_model_path,
@@ -625,21 +632,54 @@ fn scan_model_dir(config: &LocalAiConfig) -> LocalAiModelScan {
     }
 }
 
-fn resolve_model_paths(config: &LocalAiConfig) -> Result<(PathBuf, Option<PathBuf>), String> {
-    let scan = scan_model_dir(config);
-    let model_path = scan.selected_model_path.ok_or_else(|| {
-        scan.message
-            .unwrap_or_else(|| "未找到主模型 GGUF 文件".to_string())
-    })?;
-    let model_path = PathBuf::from(model_path);
-    if !model_path.is_file() {
-        return Err(format!("主模型文件不存在: {}", display_path(&model_path)));
+fn select_scanned_model(models: &[String], configured: Option<&str>) -> Option<String> {
+    // Null retains automatic selection for existing configs. An empty string
+    // records an explicitly cleared selection.
+    if configured == Some("") {
+        return None;
     }
+    configured
+        .and_then(|path| {
+            let path = Path::new(path.trim());
+            models
+                .iter()
+                .find(|candidate| Path::new(candidate) == path)
+                .or_else(|| {
+                    let canonical = path.canonicalize().ok()?;
+                    models.iter().find(|candidate| {
+                        Path::new(candidate)
+                            .canonicalize()
+                            .is_ok_and(|path| path == canonical)
+                    })
+                })
+        })
+        .or_else(|| models.first())
+        .cloned()
+}
+
+fn resolve_model_paths(
+    app_handle: &AppHandle,
+    config: &LocalAiConfig,
+) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let scan = scan_model_dir(config);
+    let model_path = scan
+        .selected_model_path
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .and_then(|path| std::path::absolute(path).ok())
+        .ok_or_else(|| {
+            if crate::config::get_language_internal(app_handle) == "en-US" {
+                "No local AI model is available. Open Settings → Local AI, select a folder containing GGUF files, and choose a main model.".to_string()
+            } else {
+                "暂无可用的本地 AI 模型。请前往「设置 → 本地 AI」，选择包含 GGUF 文件的目录和主模型。".to_string()
+            }
+        })?;
 
     let mmproj_path = scan
         .selected_mmproj_path
         .map(PathBuf::from)
-        .filter(|path| path.is_file());
+        .filter(|path| path.is_file())
+        .and_then(|path| std::path::absolute(path).ok());
     Ok((model_path, mmproj_path))
 }
 
@@ -792,6 +832,7 @@ fn stop_child_locked(state: &mut LocalAiServiceState) {
         info!("[Plugin:local-ai] stopped llama-server pid={}", pid);
     }
     state.active_requests = 0;
+    state.stopped_for_idle = false;
 }
 
 fn stop_orphan_llama_server_on_port(port: u16, model_path: &Path) -> bool {
@@ -887,15 +928,19 @@ fn start_idle_monitor() {
                             idle_timeout
                         );
                         stop_child_locked(&mut state);
+                        state.stopped_for_idle = true;
                         should_stop_monitor = true;
                     }
                 }
+                if should_stop_monitor {
+                    IDLE_MONITOR_RUNNING.store(false, Ordering::SeqCst);
+                }
             } else {
+                IDLE_MONITOR_RUNNING.store(false, Ordering::SeqCst);
                 should_stop_monitor = true;
             }
 
             if should_stop_monitor {
-                IDLE_MONITOR_RUNNING.store(false, Ordering::SeqCst);
                 break;
             }
         }
@@ -987,10 +1032,7 @@ fn normalize_service_config(mut config: LocalAiConfig) -> LocalAiConfig {
 }
 
 fn service_config_matches(running: &LocalAiConfig, desired: &LocalAiConfig) -> bool {
-    running.model_dir == desired.model_dir
-        && running.model_path == desired.model_path
-        && running.mmproj_path == desired.mmproj_path
-        && running.runtime_path == desired.runtime_path
+    running.runtime_path == desired.runtime_path
         && running.host == desired.host
         && running.port == desired.port
         && running.ctx_size == desired.ctx_size
@@ -1015,6 +1057,7 @@ async fn ensure_service_running(
     config: &LocalAiConfig,
 ) -> Result<(), String> {
     let desired = normalize_service_config(config.clone());
+    let (model_path, mmproj_path) = resolve_model_paths(app_handle, &desired)?;
     let should_start = {
         let mut state = SERVICE_STATE
             .lock()
@@ -1029,7 +1072,11 @@ async fn ensure_service_running(
                 .map(|running_config| service_config_matches(running_config, &desired))
                 .unwrap_or(false);
             let command_matches = service_command_matches(state.command_line.as_deref());
-            if config_matches && command_matches {
+            if config_matches
+                && command_matches
+                && state.model_path.as_deref() == Some(model_path.as_path())
+                && state.mmproj_path == mmproj_path
+            {
                 return Ok(());
             }
             if state.active_requests > 0 {
@@ -1061,6 +1108,7 @@ async fn start_service_inner(
     if let Err(error) = &result {
         if let Ok(mut state) = SERVICE_STATE.lock() {
             if state.child.is_none() {
+                state.stopped_for_idle = false;
                 state.last_error = Some(error.clone());
             }
         }
@@ -1077,11 +1125,11 @@ async fn start_llama_server(
         return Err("本地 AI 服务仅允许绑定 127.0.0.1 或 localhost".to_string());
     }
 
+    let (model_path, mmproj_path) = resolve_model_paths(app_handle, &config)?;
     let (runtime, _) = find_llama_server(app_handle, &config);
     let (runtime_path, runtime_source) = runtime.ok_or_else(|| {
         "未找到 llama-server.exe，请安装 local-ai-llama-runtime 资源包或手动指定路径".to_string()
     })?;
-    let (model_path, mmproj_path) = resolve_model_paths(&config)?;
     let args = build_server_args(&config, &model_path, mmproj_path.as_deref());
     let command_line = format_command_line(&runtime_path, &args);
     let runtime_dir = runtime_path.parent().map(Path::to_path_buf);
@@ -1135,7 +1183,8 @@ async fn start_llama_server(
             .map_err(|error| format!("本地 AI 服务状态锁定失败: {}", error))?;
         state.child = Some(child);
         state.config = Some(config.clone());
-        state.model_path = Some(display_path(&model_path));
+        state.model_path = Some(model_path);
+        state.mmproj_path = mmproj_path;
         state.runtime_path = Some(display_path(&runtime_path));
         state.command_line = Some(command_line);
         state.last_activity = Some(Instant::now());
@@ -1655,7 +1704,9 @@ pub fn local_ai_get_runtime_status(app_handle: AppHandle) -> Result<LocalAiRunti
 #[tauri::command]
 pub async fn local_ai_get_status(app_handle: AppHandle) -> Result<LocalAiServiceStatus, String> {
     require_plugin(&app_handle)?;
-    let config = read_config(&app_handle);
+    let config = normalize_service_config(read_config(&app_handle));
+    let model_scan = scan_model_dir(&config);
+    let (runtime, _) = find_llama_server(&app_handle, &config);
     let (
         running,
         pid,
@@ -1666,12 +1717,13 @@ pub async fn local_ai_get_status(app_handle: AppHandle) -> Result<LocalAiService
         command_line,
         active_requests,
         last_error,
+        stopped_for_idle,
     ) = {
         let mut state = SERVICE_STATE
             .lock()
             .map_err(|error| format!("本地 AI 服务状态锁定失败: {}", error))?;
         let running = is_child_running_locked(&mut state);
-        let pid = state.child.as_ref().map(|child| child.id());
+        let pid = state.child.as_ref().filter(|_| running).map(Child::id);
         let status_config = if running {
             state.config.clone().unwrap_or_else(|| config.clone())
         } else {
@@ -1681,13 +1733,18 @@ pub async fn local_ai_get_status(app_handle: AppHandle) -> Result<LocalAiService
         (
             running,
             pid,
-            state.model_path.clone(),
-            state.runtime_path.clone(),
+            state
+                .model_path
+                .as_deref()
+                .filter(|path| running && path.is_file())
+                .map(display_path),
+            state.runtime_path.clone().filter(|_| running),
             status_config,
             ctx_size,
-            state.command_line.clone(),
+            state.command_line.clone().filter(|_| running),
             state.active_requests,
             state.last_error.clone(),
+            state.stopped_for_idle,
         )
     };
     let url = base_url(&status_config);
@@ -1705,10 +1762,14 @@ pub async fn local_ai_get_status(app_handle: AppHandle) -> Result<LocalAiService
     Ok(LocalAiServiceStatus {
         running,
         healthy,
+        stopped_for_idle,
+        auto_start_on_request: config.auto_start_on_request,
+        model_scan,
+        runtime_available: runtime.is_some(),
         pid,
         base_url: url,
         model_path,
-        runtime_path,
+        runtime_path: runtime_path.or_else(|| runtime.map(|(path, _)| display_path(&path))),
         ctx_size,
         command_line,
         active_requests,
@@ -1748,7 +1809,7 @@ pub fn local_ai_stop_service(app_handle: AppHandle) -> Result<(), String> {
     require_plugin(&app_handle)?;
     let config = read_config(&app_handle);
     stop_service_now();
-    if let Ok((model_path, _)) = resolve_model_paths(&config) {
+    if let Ok((model_path, _)) = resolve_model_paths(&app_handle, &config) {
         stop_orphan_llama_server_on_port(config.port, &model_path);
     }
     Ok(())
@@ -2098,5 +2159,69 @@ pub fn stop_service_now() {
             state.last_error = None;
         }
         Err(error) => warn!("[Plugin:local-ai] stop service lock failed: {}", error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_current_directory_and_drops_deleted_model_selections() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let current = root.join("current");
+        fs::create_dir_all(&current).unwrap();
+        let old = root.join("old.gguf");
+        let model = current.join("model.GGUF");
+        let projector = current.join("mmproj.gguf");
+        for path in [&old, &model, &projector, &current.join("next.gguf.part")] {
+            fs::write(path, []).unwrap();
+        }
+        let mut config = LocalAiConfig {
+            model_dir: display_path(&current),
+            model_path: Some(display_path(&old)),
+            mmproj_path: Some(display_path(&projector)),
+            ..LocalAiConfig::default()
+        };
+        let initial = scan_model_dir(&config);
+        let cleared = LocalAiConfig {
+            model_path: Some(String::new()),
+            ..config.clone()
+        };
+        let without_main_model = scan_model_dir(&cleared);
+        config.mmproj_path = Some(String::new());
+        let without_projector = scan_model_dir(&config);
+        fs::remove_file(&model).unwrap();
+        fs::remove_file(&projector).unwrap();
+        let after_delete = scan_model_dir(&config);
+        let replacement = current.join("replacement.gguf");
+        fs::write(&replacement, []).unwrap();
+        let after_add = scan_model_dir(&config);
+        fs::remove_dir_all(&current).unwrap();
+        let after_remove = scan_model_dir(&config);
+        config.model_dir.clear();
+        let legacy = scan_model_dir(&config);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(initial.selected_model_path, Some(display_path(&model)));
+        assert_eq!(initial.selected_mmproj_path, Some(display_path(&projector)));
+        assert_eq!(without_main_model.main_models, vec![display_path(&model)]);
+        assert!(without_main_model.selected_model_path.is_none());
+        assert_eq!(
+            without_projector.mmproj_models,
+            vec![display_path(&projector)]
+        );
+        assert!(without_projector.selected_mmproj_path.is_none());
+        assert!(after_delete.main_models.is_empty());
+        assert!(after_delete.selected_model_path.is_none());
+        assert!(after_delete.selected_mmproj_path.is_none());
+        assert_eq!(
+            after_add.selected_model_path,
+            Some(display_path(&replacement))
+        );
+        assert!(!after_remove.exists);
+        assert!(after_remove.selected_model_path.is_none());
+        assert_eq!(legacy.main_models, vec![display_path(&old)]);
+        assert_eq!(legacy.selected_model_path, Some(display_path(&old)));
     }
 }

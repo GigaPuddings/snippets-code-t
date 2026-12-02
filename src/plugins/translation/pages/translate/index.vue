@@ -10,6 +10,7 @@ import { logger } from '@/utils/logger';
 import { processTextForTranslation, detectLanguage } from '@/utils/text';
 import { usePluginStore } from '@/store';
 import { LOCAL_AI_PROVIDER_ID, translateWithAi } from '@/ai';
+import { isLocalAiModelUnavailableError } from '@/api/localAi';
 import {
   translateOffline,
   canUseOfflineTranslation,
@@ -413,7 +414,15 @@ const translateWithEngine = async (engine: string, generation: number) => {
 
     logger.error(`[翻译] ${engine}翻译出错`, error);
 
-    if (errorMsg.includes('429') || errorMsg.includes('Too Many Requests')) {
+    if (engine === 'local-ai' && isLocalAiModelUnavailableError(error)) {
+      result.text = t(
+        'localAi.noAvailableModel',
+        'No local AI model is available. Select a GGUF model folder in Settings → Local AI.'
+      );
+    } else if (
+      errorMsg.includes('429') ||
+      errorMsg.includes('Too Many Requests')
+    ) {
       result.text = t('translate.tooManyRequests');
     } else if (errorMsg.includes('timeout') || errorMsg.includes('超时')) {
       result.text = t('translate.timeout');

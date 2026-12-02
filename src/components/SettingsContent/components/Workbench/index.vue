@@ -162,6 +162,7 @@ import ContentTrend from '@/workbench/components/ContentTrend.vue';
 import { useWorkbenchOverview } from '@/workbench/useWorkbenchOverview';
 
 defineOptions({ name: 'WorkbenchSettings' });
+const props = defineProps<{ active: boolean }>();
 
 const { t } = useI18n();
 const {
@@ -174,7 +175,7 @@ const {
   navigateTo,
   statusLabel,
   statusChipClass
-} = useWorkbenchOverview();
+} = useWorkbenchOverview(() => props.active);
 </script>
 
 <style scoped lang="scss" src="./workbench.scss"></style>

@@ -32,6 +32,7 @@ const providerMeta = (
 
 const statusLabel = (status: AiProviderStatus, t: Translate): string => {
   if (!status.available) return t('settings.ai.statusUnavailable');
+  if (status.stoppedForIdle) return t('localAi.serviceIdleStopped');
   if (status.running) return t('settings.ai.statusRunning');
   if (status.healthy) return t('settings.ai.statusHealthy');
   return t('settings.ai.statusAvailable');
@@ -40,8 +41,11 @@ const statusLabel = (status: AiProviderStatus, t: Translate): string => {
 const statusChipClass = (
   status: AiProviderStatus
 ): Record<string, boolean> => ({
-  'provider-status-chip--success': status.available && status.healthy !== false,
-  'provider-status-chip--warning': status.available && status.healthy === false,
+  'provider-status-chip--success':
+    status.available &&
+    (status.healthy !== false || Boolean(status.stoppedForIdle)),
+  'provider-status-chip--warning':
+    status.available && status.healthy === false && !status.stoppedForIdle,
   'provider-status-chip--danger': !status.available
 });
 

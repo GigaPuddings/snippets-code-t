@@ -16,7 +16,7 @@
         :class="{
           'text-chat-success': state === 'ready',
           'text-primary': state === 'starting',
-          'text-chat-error': state === 'error'
+          'text-chat-error': state === 'error' || state === 'noModel'
         }"
         aria-hidden="true"
       ></span>
@@ -59,8 +59,11 @@ const { t } = useI18n({
       ready: '服务运行中',
       starting: '正在加载模型',
       error: '本地服务异常',
+      noModel: '暂无可用模型 · 前往设置',
       manual: '待机 · 请在设置中启动',
       idle: '待机 · 发送时启动',
+      stoppedForIdle: '空闲已停止 · 发送时启动',
+      stoppedForIdleManual: '空闲已停止 · 在设置中启动',
       showError: '查看原因'
     },
     'en-US': {
@@ -68,18 +71,26 @@ const { t } = useI18n({
       ready: 'Service running',
       starting: 'Loading model',
       error: 'Local service error',
+      noModel: 'No model available · Open Settings',
       manual: 'Standby · Start in Settings',
       idle: 'Standby · Starts when you send',
+      stoppedForIdle: 'Idle stop · Starts when you send',
+      stoppedForIdleManual: 'Idle stop · Start in Settings',
       showError: 'Show details'
     }
   }
 });
 const state = computed(() => {
   if (!props.status) return 'unknown';
+  if (props.status.modelScan && !props.status.modelScan.selectedModelPath)
+    return 'noModel';
   if (props.status.healthy) return 'ready';
   if (props.status.running) return 'starting';
   if (props.status.lastError) return 'error';
-  if (props.autoStart === undefined) return 'unknown';
-  return props.autoStart ? 'idle' : 'manual';
+  const autoStart = props.status.autoStartOnRequest ?? props.autoStart;
+  if (props.status.stoppedForIdle)
+    return autoStart ? 'stoppedForIdle' : 'stoppedForIdleManual';
+  if (autoStart === undefined) return 'unknown';
+  return autoStart ? 'idle' : 'manual';
 });
 </script>

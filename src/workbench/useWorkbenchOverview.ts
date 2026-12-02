@@ -1,8 +1,11 @@
 import {
   computed,
   onActivated,
+  onDeactivated,
   onMounted,
+  onUnmounted,
   ref,
+  watch,
   type ComputedRef,
   type Ref
 } from 'vue';
@@ -17,7 +20,9 @@ import { openNewLocalAiChat } from '@/api/localAi';
 import modal from '@/utils/modal';
 import { navigateConfigRoute } from '@/utils/config-navigation';
 import {
+  getAiProviderStatus,
   getAiProviderStatusSnapshots,
+  LOCAL_AI_PROVIDER_ID,
   type AiProviderStatusSnapshot
 } from '@/ai';
 import { getSearchSourceRuntimeStates } from '@/plugins/search-providers';
@@ -207,6 +212,7 @@ const refreshWorkbench = async ({
 
 const createCapabilities = (
   pluginStore: PluginStore,
+  providers: WorkbenchStateRefs['aiProviders'],
   translate: WorkbenchTranslator
 ): ComputedRef<CapabilityItem[]> =>
   computed(() =>
@@ -214,6 +220,9 @@ const createCapabilities = (
       {
         isInstalled: (pluginId) => pluginStore.isInstalled(pluginId),
         isEnabled: (pluginId) => pluginStore.isEnabled(pluginId),
+        localAiStatus: providers.value?.find(
+          (provider) => provider.id === LOCAL_AI_PROVIDER_ID
+        )?.status,
         resourceStatusByPluginId: pluginStore.resourceStatusByPluginId
       },
       translate
@@ -251,7 +260,9 @@ const createViewModelInput = (
   }));
 };
 
-export function useWorkbenchOverview(): WorkbenchOverviewController {
+export function useWorkbenchOverview(
+  isVisible: () => boolean = () => true
+): WorkbenchOverviewController {
   const { t } = useI18n();
   const router = useRouter();
   const pluginStore = usePluginStore();
@@ -265,7 +276,11 @@ export function useWorkbenchOverview(): WorkbenchOverviewController {
   const recentItems = computed(() =>
     buildWorkbenchRecentItems(refs.files.value ?? [])
   );
-  const capabilities = createCapabilities(pluginStore, translate);
+  const capabilities = createCapabilities(
+    pluginStore,
+    refs.aiProviders,
+    translate
+  );
   let pendingRefresh: Promise<void> | undefined;
   const refresh = (): Promise<void> => {
     pendingRefresh ??= refreshWorkbench({
@@ -278,9 +293,40 @@ export function useWorkbenchOverview(): WorkbenchOverviewController {
     return pendingRefresh;
   };
 
-  onMounted((): void => void refresh());
+  let localAiTimer: ReturnType<typeof setInterval> | undefined;
+  let pageActive = true;
+  const refreshLocalAi = async (): Promise<void> => {
+    const providers = refs.aiProviders.value;
+    if (
+      pendingRefresh ||
+      !pageActive ||
+      !isVisible() ||
+      document.hidden ||
+      !pluginStore.isEnabled(LOCAL_AI_PROVIDER_ID) ||
+      !providers?.some(({ id }) => id === LOCAL_AI_PROVIDER_ID)
+    )
+      return;
+
+    const status = await getAiProviderStatus(LOCAL_AI_PROVIDER_ID);
+    if (pendingRefresh || providers !== refs.aiProviders.value) return;
+    refs.aiProviders.value = providers.map((provider) =>
+      provider.id === LOCAL_AI_PROVIDER_ID ? { ...provider, status } : provider
+    );
+  };
+  onMounted(() => {
+    void refresh();
+    localAiTimer = setInterval(() => void refreshLocalAi(), 15000);
+  });
+  onUnmounted(() => clearInterval(localAiTimer));
+  onDeactivated(() => {
+    pageActive = false;
+  });
+  watch(isVisible, (visible) => {
+    if (visible && pageActive) void refresh();
+  });
   let activated = false;
   onActivated(() => {
+    pageActive = true;
     if (activated) {
       // Returning from another page must sample state after any in-flight read.
       void (pendingRefresh ?? Promise.resolve()).then(refresh);

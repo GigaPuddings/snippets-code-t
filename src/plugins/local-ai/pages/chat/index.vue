@@ -1125,14 +1125,14 @@ const removeComposerAttachment = (attachmentId: string): void => {
   removeAttachment(attachmentId);
 };
 const currentModelDisplay = computed(
-  () =>
-    fileName(selectedChatModelPath.value) ||
-    fileName(serviceStatus.value?.modelPath) ||
-    fileName(config.value?.modelPath) ||
-    t('localAi.localModel')
+  () => fileName(selectedChatModelPath.value) || t('localAi.localModel')
 );
 const availableChatModels = computed(() => modelScan.value?.mainModels ?? []);
-const visionAvailable = computed(() => Boolean(config.value?.mmprojPath));
+const visionAvailable = computed(() =>
+  Boolean(
+    modelScan.value?.selectedModelPath && modelScan.value.selectedMmprojPath
+  )
+);
 const modelSupportsThinking = computed(() => {
   const name = currentModelDisplay.value.toLowerCase();
   return /\b(qwen3|deepseek-r1|r1-|reasoning|thinking|think)\b/i.test(name);
@@ -1395,18 +1395,29 @@ const createHistory = (): ChatHistoryView => {
 const refreshConfig = async () => {
   try {
     config.value = await getLocalAiConfig();
-    selectedChatModelPath.value = config.value.modelPath ?? '';
     modelScan.value = await scanLocalAiModels(config.value);
-    if (!modelSupportsThinking.value) thinkingEnabled.value = false;
+    selectedChatModelPath.value = modelScan.value.selectedModelPath ?? '';
   } catch (error) {
     logger.warn('[LocalAI] refresh chat config failed', error);
   }
 };
 const refreshStatus = async () => {
   if (refreshing.value) return;
+  const previousConfig = config.value;
+  const syncModels = !changingModel.value;
   refreshing.value = true;
   try {
-    serviceStatus.value = await getLocalAiStatus();
+    const status = await getLocalAiStatus();
+    serviceStatus.value = status;
+    if (
+      status.modelScan &&
+      syncModels &&
+      !changingModel.value &&
+      previousConfig === config.value
+    ) {
+      modelScan.value = status.modelScan;
+      selectedChatModelPath.value = status.modelScan.selectedModelPath ?? '';
+    }
   } catch (error) {
     serviceStatus.value = null;
     logger.warn('[LocalAI] refresh chat status failed', error);

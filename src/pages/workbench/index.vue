@@ -111,11 +111,20 @@ const metricDestinations = {
 };
 
 const openMetric = (id: WorkbenchMetric['id']): void => {
-  navigateTo(id === 'content' ? workspaceAction.value : metricDestinations[id]);
+  if (id === 'content') navigateTo(workspaceAction.value);
+  else if (id === 'ai') openCapability(id);
+  else navigateTo(metricDestinations[id]);
 };
 
 const openCapability = (id: WorkbenchLayer['id']): void => {
-  navigateTo(id === 'workspace' ? workspaceSettings : metricDestinations[id]);
+  if (id === 'ai') {
+    navigateTo(
+      layers.value.find((layer) => layer.id === 'ai')?.actions[0] ??
+        metricDestinations.ai
+    );
+  } else {
+    navigateTo(id === 'workspace' ? workspaceSettings : metricDestinations[id]);
+  }
 };
 
 const runQuickAction = (action: WorkbenchQuickAction): void => {

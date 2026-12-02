@@ -24,8 +24,12 @@ export interface WorkbenchSearchSummary {
 
 export interface WorkbenchAiSummary {
   providers: number;
+  available: number;
   healthy: number;
   unavailable: number;
+  idle: number;
+  idleRequiresStart: boolean;
+  localModelMissing: boolean;
 }
 
 // Number local calendar days independently of daylight-saving transitions.
@@ -92,10 +96,20 @@ export const summarizeWorkbenchSearch = (
 
 export const summarizeWorkbenchAi = (
   providers: AiProviderStatusSnapshot[]
-): WorkbenchAiSummary => ({
-  providers: providers.length,
-  healthy: providers.filter(
-    (provider) => provider.status.available && provider.status.healthy === true
-  ).length,
-  unavailable: providers.filter((provider) => !provider.status.available).length
-});
+): WorkbenchAiSummary => {
+  const available = providers.filter(({ status }) => status.available);
+  const idle = available.filter(({ status }) => status.stoppedForIdle);
+  return {
+    providers: providers.length,
+    available: available.length,
+    healthy: available.filter(({ status }) => status.healthy === true).length,
+    unavailable: providers.length - available.length,
+    idle: idle.length,
+    idleRequiresStart: idle.some(
+      ({ status }) => status.autoStartOnRequest === false
+    ),
+    localModelMissing: providers.some(
+      ({ id, status }) => id === 'local-ai' && status.modelAvailable === false
+    )
+  };
+};

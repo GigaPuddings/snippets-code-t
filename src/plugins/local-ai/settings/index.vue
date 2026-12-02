@@ -10,7 +10,12 @@
           <CustomButton size="small" plain @click="openChat">
             {{ t('localAi.openChat') }}
           </CustomButton>
-          <CustomButton size="small" :loading="loading" @click="refreshAll">
+          <CustomButton
+            size="small"
+            :loading="loading"
+            :disabled="modelControlsBusy"
+            @click="refreshAll"
+          >
             {{ t('plugins.refresh') }}
           </CustomButton>
         </div>
@@ -54,6 +59,7 @@
             </div>
 
             <div
+              v-if="modelReady"
               class="memory-summary"
               :class="statusToneClass(performanceEstimate.level)"
             >
@@ -138,7 +144,9 @@
                   type="primary"
                   size="small"
                   :loading="starting"
-                  :disabled="serviceStatus?.running"
+                  :disabled="
+                    modelControlsBusy || !modelReady || serviceStatus?.running
+                  "
                   @click="startService"
                 >
                   {{ t('localAi.startService') }}
@@ -146,7 +154,9 @@
                 <CustomButton
                   size="small"
                   :loading="restarting"
-                  :disabled="!serviceStatus?.running"
+                  :disabled="
+                    modelControlsBusy || !modelReady || !serviceStatus?.running
+                  "
                   @click="restartService"
                 >
                   {{ t('localAi.restartService') }}
@@ -171,9 +181,22 @@
         </section>
 
         <section class="settings-section">
-          <div class="settings-section__header">
-            <h4>{{ t('localAi.modelRuntime') }}</h4>
-            <p>{{ t('localAi.modelRuntimeDesc') }}</p>
+          <div
+            class="settings-section__header flex flex-wrap items-start justify-between gap-2"
+          >
+            <div>
+              <h4>{{ t('localAi.modelRuntime') }}</h4>
+              <p>{{ t('localAi.modelRuntimeDesc') }}</p>
+            </div>
+            <CustomButton
+              size="small"
+              plain
+              :loading="detectingModels"
+              :disabled="modelControlsBusy"
+              @click="detectModels()"
+            >
+              {{ t('localAi.detectModels', 'Detect Models') }}
+            </CustomButton>
           </div>
           <div class="field-stack">
             <div class="setting-row" :title="paramHint('modelDir')">
@@ -184,12 +207,18 @@
               <div class="setting-control">
                 <div class="path-control">
                   <input
-                    v-model="config.modelDir"
+                    v-model.trim="config.modelDir"
                     class="setting-input"
                     :placeholder="t('localAi.modelDirPlaceholder')"
+                    :disabled="modelControlsBusy"
                     @change="changeModelDir"
                   />
-                  <CustomButton size="small" plain @click="chooseModelDir">
+                  <CustomButton
+                    size="small"
+                    plain
+                    :disabled="modelControlsBusy"
+                    @click="chooseModelDir"
+                  >
                     {{ t('common.browse') }}
                   </CustomButton>
                 </div>
@@ -205,8 +234,9 @@
                   <el-select
                     v-model="selectedModelPath"
                     class="field-select"
+                    :disabled="modelControlsBusy"
                     clearable
-                    @change="saveOnly"
+                    @change="detectModels(true)"
                   >
                     <el-option
                       v-for="path in modelScan?.mainModels ?? []"
@@ -228,8 +258,9 @@
                   <el-select
                     v-model="selectedMmprojPath"
                     class="field-select"
+                    :disabled="modelControlsBusy"
                     clearable
-                    @change="saveOnly"
+                    @change="detectModels(true)"
                   >
                     <el-option
                       v-for="path in modelScan?.mmprojModels ?? []"
@@ -253,7 +284,12 @@
                     class="setting-input"
                     :placeholder="t('localAi.runtimePathPlaceholder')"
                   />
-                  <CustomButton size="small" plain @click="chooseRuntime">
+                  <CustomButton
+                    size="small"
+                    plain
+                    :disabled="modelControlsBusy"
+                    @click="chooseRuntime"
+                  >
                     {{ t('common.browse') }}
                   </CustomButton>
                 </div>
@@ -537,7 +573,12 @@
         >
           {{ serviceStatus.commandLine }}
         </span>
-        <CustomButton type="primary" :loading="saving" @click="saveConfig">
+        <CustomButton
+          type="primary"
+          :loading="saving"
+          :disabled="modelControlsBusy"
+          @click="saveConfig"
+        >
           {{ t('common.save') }}
         </CustomButton>
       </div>
@@ -578,25 +619,37 @@ const serviceStatus = ref<LocalAiServiceStatus | null>(null);
 const modelScan = ref<LocalAiModelScan | null>(null);
 const loading = ref(false);
 const saving = ref(false);
+const detectingModels = ref(false);
 const starting = ref(false);
 const restarting = ref(false);
 const stopping = ref(false);
 let statusTimer: ReturnType<typeof setInterval> | null = null;
+const modelControlsBusy = computed(
+  () =>
+    loading.value ||
+    saving.value ||
+    detectingModels.value ||
+    starting.value ||
+    restarting.value ||
+    stopping.value
+);
 
 const modelReady = computed(() => Boolean(modelScan.value?.selectedModelPath));
-const visionReady = computed(() => Boolean(config.value?.mmprojPath));
+const visionReady = computed(
+  () => modelReady.value && Boolean(selectedMmprojPath.value)
+);
 const selectedModelPath = computed<string>({
-  get: () => config.value?.modelPath ?? '',
+  get: () => modelScan.value?.selectedModelPath ?? '',
   set: (value) => {
     if (!config.value) return;
-    config.value.modelPath = value || undefined;
+    config.value.modelPath = value ?? '';
   }
 });
 const selectedMmprojPath = computed<string>({
-  get: () => config.value?.mmprojPath ?? '',
+  get: () => modelScan.value?.selectedMmprojPath ?? '',
   set: (value) => {
     if (!config.value) return;
-    config.value.mmprojPath = value || undefined;
+    config.value.mmprojPath = value ?? '';
   }
 });
 const runtimeStatusText = computed(() =>
@@ -612,6 +665,9 @@ const modelStatusText = computed(() =>
 const serviceStatusText = computed(() => {
   if (serviceStatus.value?.healthy) return t('localAi.serviceHealthy');
   if (serviceStatus.value?.running) return t('localAi.serviceStarting');
+  if (serviceStatus.value?.stoppedForIdle) {
+    return t('localAi.serviceIdleStopped', 'Stopped due to inactivity');
+  }
   return t('localAi.serviceStopped');
 });
 const runtimeStatusTone = computed(() =>
@@ -628,13 +684,11 @@ const serviceStatusTone = computed(() => {
   if (!serviceStatus.value) return 'muted';
   if (serviceStatus.value.healthy) return 'ok';
   if (serviceStatus.value.running) return 'warn';
-  return 'danger';
+  return serviceStatus.value.lastError ? 'danger' : 'muted';
 });
 const fileName = (path: string): string => path.split(/[\\/]+/).pop() ?? path;
 const modelParamBillions = computed(() => {
-  const name = fileName(
-    config.value?.modelPath ?? modelScan.value?.selectedModelPath ?? ''
-  );
+  const name = fileName(selectedModelPath.value);
   const match = name.match(/(\d+(?:\.\d+)?)\s*b/i);
   return match ? Number(match[1]) : 4;
 });
@@ -691,16 +745,27 @@ const refreshStatus = async () => {
 const scanModels = async () => {
   if (!config.value) return;
   modelScan.value = await scanLocalAiModels(config.value);
-  if (!config.value.modelPath && modelScan.value.selectedModelPath)
-    config.value.modelPath = modelScan.value.selectedModelPath;
-  if (!config.value.mmprojPath && modelScan.value.selectedMmprojPath)
-    config.value.mmprojPath = modelScan.value.selectedMmprojPath;
+};
+const detectModels = async (saveChanges = false) => {
+  if (!config.value || modelControlsBusy.value) return;
+  detectingModels.value = true;
+  try {
+    if (saveChanges) await saveLocalAiConfig(config.value);
+    await Promise.all([scanModels(), refreshRuntime(), refreshStatus()]);
+  } catch (error) {
+    logger.error('[LocalAI] detect models failed', error);
+    modal.msg(`${t('localAi.refreshFailed')}: ${error}`, 'error');
+  } finally {
+    detectingModels.value = false;
+  }
 };
 const changeModelDir = async () => {
-  if (!config.value) return;
+  if (!config.value || config.value.modelDir === modelScan.value?.modelDir)
+    return;
   config.value.modelPath = undefined;
   config.value.mmprojPath = undefined;
-  await scanModels();
+  modelScan.value = null;
+  await detectModels(true);
 };
 const refreshAll = async () => {
   loading.value = true;
@@ -712,14 +777,6 @@ const refreshAll = async () => {
     modal.msg(`${t('localAi.refreshFailed')}: ${error}`, 'error');
   } finally {
     loading.value = false;
-  }
-};
-const saveOnly = async () => {
-  if (!config.value) return;
-  try {
-    await saveLocalAiConfig(config.value);
-  } catch (error) {
-    logger.warn('[LocalAI] autosave failed', error);
   }
 };
 const saveConfig = async () => {
@@ -753,8 +810,7 @@ const chooseRuntime = async () => {
   });
   if (!selected || Array.isArray(selected) || !config.value) return;
   config.value.runtimePath = selected;
-  await saveOnly();
-  await refreshRuntime();
+  await detectModels(true);
 };
 const startService = async () => {
   if (!config.value) return;
@@ -799,10 +855,25 @@ const openChat = () => {
 
 onMounted(async () => {
   await refreshAll();
-  statusTimer = setInterval(() => {
-    refreshStatus().catch((error) =>
-      logger.warn('[LocalAI] status timer failed', error)
-    );
+  statusTimer = setInterval(async () => {
+    const current = config.value;
+    const lastScan = modelScan.value;
+    if (modelControlsBusy.value || !current) return;
+    try {
+      const status = await getLocalAiStatus();
+      if (
+        modelControlsBusy.value ||
+        current !== config.value ||
+        lastScan !== modelScan.value
+      )
+        return;
+      serviceStatus.value = status;
+      if (status.modelScan?.modelDir === current.modelDir) {
+        modelScan.value = status.modelScan;
+      }
+    } catch (error) {
+      logger.warn('[LocalAI] status timer failed', error);
+    }
   }, 15000);
 });
 onUnmounted(() => {

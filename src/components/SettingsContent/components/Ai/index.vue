@@ -148,7 +148,15 @@
             </div>
 
             <CustomButton
-              v-if="provider.canStart"
+              v-if="provider.status.modelAvailable === false"
+              size="small"
+              plain
+              @click="configureLocalAi"
+            >
+              {{ t('localAi.settings') }}
+            </CustomButton>
+            <CustomButton
+              v-else-if="provider.canStart"
               size="small"
               plain
               :loading="startingProviderId === provider.id"
@@ -165,6 +173,7 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
+import { useRouter } from 'vue-router';
 import { CustomButton } from '@/components/UI';
 import {
   AI_PROVIDER_CAPABILITIES,
@@ -175,6 +184,7 @@ import {
 } from '@/ai';
 import { usePluginStore } from '@/store';
 import modal from '@/utils/modal';
+import { openConfigSettings } from '@/utils/config-navigation';
 import { useAiProviderStatusList } from './useAiProviderStatusList';
 
 defineOptions({
@@ -182,6 +192,12 @@ defineOptions({
 });
 
 const { t } = useI18n();
+const router = useRouter();
+const configureLocalAi = () => {
+  void openConfigSettings(router, 'localAi').catch((error) =>
+    modal.error(String(error))
+  );
+};
 const pluginStore = usePluginStore();
 
 const capabilities = AI_PROVIDER_CAPABILITIES;

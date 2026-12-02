@@ -136,7 +136,7 @@ const searchStatus = (
 const aiStatus = (ai: WorkbenchAiSummary | null): WorkbenchStatus => {
   if (!ai) return 'attention';
   if (ai.providers === 0) return 'inactive';
-  return ai.healthy < ai.providers ? 'attention' : 'ready';
+  return ai.unavailable > 0 ? 'attention' : 'ready';
 };
 
 const buildWorkspaceLayer = (
@@ -241,7 +241,11 @@ const buildAiLayer = (input: WorkbenchViewModelInput): WorkbenchLayer => ({
       value: input.ai?.providers ?? '—'
     },
     {
-      label: input.t('settings.workbench.stats.healthy'),
+      label: input.t('settings.ai.statusAvailable'),
+      value: input.ai?.available ?? '—'
+    },
+    {
+      label: input.t('settings.workbench.stats.runningHealthy'),
       value: input.ai?.healthy ?? '—'
     },
     {
@@ -250,6 +254,9 @@ const buildAiLayer = (input: WorkbenchViewModelInput): WorkbenchLayer => ({
     }
   ],
   actions: [
+    ...(input.ai?.localModelMissing
+      ? [input.settingsAction('localAi', 'localAi.settings')]
+      : []),
     input.settingsAction('ai', 'settings.workbench.actions.ai'),
     {
       label: input.t('settings.workbench.actions.chat'),

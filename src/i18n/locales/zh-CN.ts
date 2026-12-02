@@ -216,7 +216,9 @@ export default {
         searchSources: '搜索源',
         searchSourcesMeta: '{failed} 个异常',
         aiProviders: '可用 AI 服务',
-        aiProvidersMeta: '共 {total} 个已注册'
+        aiProvidersMeta: '共 {total} 个已注册',
+        aiIdle: '本地 AI 空闲后已停止，使用时自动启动',
+        aiIdleManual: '本地 AI 空闲后已停止，可在设置中启动'
       },
       layers: {
         workspace: 'Workspace',
@@ -234,7 +236,7 @@ export default {
         enabled: '已启用',
         surfaces: '接入面',
         providers: '服务提供方',
-        healthy: '健康',
+        runningHealthy: '运行正常',
         capabilities: '能力'
       },
       actions: {
@@ -2879,9 +2881,13 @@ export default {
     runtimeMissing: '运行时缺失',
     modelReady: '模型就绪',
     modelMissing: '缺少主模型',
+    noAvailableModel:
+      '暂无可用的本地 AI 模型。请前往「设置 → 本地 AI」，选择包含 GGUF 文件的目录和主模型。',
+    detectModels: '检测模型',
     serviceHealthy: '服务运行中',
     serviceStarting: '服务启动中',
     serviceStopped: '服务已停止',
+    serviceIdleStopped: '服务因空闲已停止',
     refreshFailed: '刷新失败',
     configSaved: '本地 AI 配置已保存',
     configSaveFailed: '保存失败',

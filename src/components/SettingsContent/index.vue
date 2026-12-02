@@ -71,7 +71,11 @@
         :key="componentKey(tab)"
         :is="componentMap[tab]"
         v-show="activeTab === tab"
-        v-bind="tab === 'developer' ? { active: activeTab === tab } : {}"
+        v-bind="
+          tab === 'developer' || tab === 'workbench'
+            ? { active: activeTab === tab }
+            : {}
+        "
       />
     </div>
   </div>
