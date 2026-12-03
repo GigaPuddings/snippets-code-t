@@ -404,7 +404,7 @@
     },
     {
       "id": "quick-tools",
-      "version": "2.0.11",
+      "version": "2.0.12",
       "name": {
         "i18nKey": "plugins.quickTools.name",
         "fallback": "Quick Tools"
@@ -414,21 +414,21 @@
         "fallback": "Calculator, unit conversion, and live currency conversion in quick search."
       },
       "category": "search",
-      "packageUrl": "https://github.com/GigaPuddings/snippets-code-plugin-quick-tools/archive/refs/tags/2.0.11.zip",
+      "packageUrl": "https://github.com/GigaPuddings/snippets-code-plugin-quick-tools/archive/refs/tags/2.0.12.zip",
       "builtinPluginId": "quick-tools",
       "status": "included",
-      "sizeBytes": 14107,
-      "sha256": "b7ef07a6c2d7d1422f8c84ace1ea1ddcc7125e74648a96700ba423826bec7385",
+      "sizeBytes": 14526,
+      "sha256": "8edac1825d1495c6eb0c74688b35765ea9670321af84a06f84b515ef00d6c9fc",
       "tags": [
         "calculator",
         "currency",
         "unit",
         "search"
       ],
-      "minAppVersion": "2.2.12",
-      "compatibleAppVersion": ">=2.2.12",
+      "minAppVersion": "2.2.20",
+      "compatibleAppVersion": ">=2.2.20",
       "repository": "https://github.com/GigaPuddings/snippets-code-plugin-quick-tools",
-      "releaseUrl": "https://github.com/GigaPuddings/snippets-code-plugin-quick-tools/releases/tag/2.0.11"
+      "releaseUrl": "https://github.com/GigaPuddings/snippets-code-plugin-quick-tools/releases/tag/2.0.12"
     },
     {
       "id": "git-sync",

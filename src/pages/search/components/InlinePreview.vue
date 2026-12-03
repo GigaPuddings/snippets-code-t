@@ -39,6 +39,13 @@
           }}
         </CustomButton>
       </section>
+      <section
+        v-else-if="isQuickToolResult && itemMetadata.action === 'status'"
+        class="flex min-h-0 flex-col gap-3 p-4"
+      >
+        <h2 class="text-ui font-medium text-search">{{ displayTitle }}</h2>
+        <p class="text-ui text-search-secondary">{{ displayContent }}</p>
+      </section>
       <template v-else-if="isQuickToolResult">
         <div class="quick-tool-preview">
           <div class="quick-tool-scroll">
@@ -123,11 +130,6 @@
               <span>{{ t('searchPreview.quickTools.copyDetails') }}</span>
             </button>
           </div>
-
-          <footer class="quick-tool-status">
-            <span>{{ quickToolFooterLeft }}</span>
-            <span>{{ quickToolFooterRight }}</span>
-          </footer>
         </div>
       </template>
 
@@ -313,7 +315,7 @@
         </div>
         <template v-if="canPreview">
           <div
-            v-if="isImageFile"
+            v-if="desktopPreview?.previewType === 'image'"
             class="preview-visual preview-image-area preview-shell"
           >
             <img
@@ -321,6 +323,7 @@
               :src="filePreviewUrl"
               :alt="displayTitle"
               class="preview-image"
+              @error="desktopPreviewImageFailed = true"
             />
             <div v-else class="preview-empty-inline">
               {{ t('searchPreview.imagePreviewFailed') }}
@@ -328,7 +331,7 @@
           </div>
 
           <div
-            v-else-if="isMarkdownPreview"
+            v-else-if="isNotePreview || (isMarkdownFile && previewContent)"
             class="preview-visual preview-note-area preview-shell"
           >
             <p
@@ -351,7 +354,10 @@
           </div>
 
           <div
-            v-else-if="isTextFile || isCodePreview"
+            v-else-if="
+              isCodePreview ||
+              (desktopPreview?.previewType === 'text' && previewContent)
+            "
             class="preview-visual preview-code-area preview-shell preview-scroll-area"
           >
             <CodeMirrorEditor
@@ -374,6 +380,13 @@
           >
             {{ displayContent }}
           </div>
+          <p
+            v-if="desktopPreview?.truncated"
+            class="px-3 text-ui-caption text-search-secondary"
+            role="status"
+          >
+            {{ t('searchPreview.filePreviewTruncated') }}
+          </p>
         </template>
       </template>
     </div>
@@ -527,14 +540,12 @@ const isNotePreview = computed(() => props.item?.type === 'note');
 const isMarkdownFile = computed(
   () => isFilePreview.value && ['md', 'markdown'].includes(fileExtension.value)
 );
-const isMarkdownPreview = computed(
-  () => isNotePreview.value || isMarkdownFile.value
-);
 const isTextFile = computed(
   () =>
     isFilePreview.value &&
     [
       'txt',
+      'text',
       'json',
       'log',
       'csv',
@@ -570,15 +581,16 @@ const isTextFile = computed(
 const isAppOrBookmark = computed(
   () => props.item?.summarize === 'app' || props.item?.summarize === 'bookmark'
 );
-const canPreview = computed(
-  () =>
-    !isAppOrBookmark.value &&
+const canPreview = computed(() => {
+  if (isFilePreview.value) {
+    return isImageFile.value || isMarkdownFile.value || isTextFile.value;
+  }
+  return (
     !!props.item &&
-    (isImageFile.value ||
-      isMarkdownPreview.value ||
-      isTextFile.value ||
-      isCodePreview.value)
-);
+    !isAppOrBookmark.value &&
+    (isNotePreview.value || isCodePreview.value)
+  );
+});
 const isCodePreview = computed(
   () =>
     props.item?.type === 'code' ||
@@ -769,9 +781,23 @@ const specialActions = computed(() => {
 
 const actionButtonRefs = ref<Array<HTMLElement | null>>([]);
 const activeActionIndex = ref(-1);
-const desktopPreviewText = ref('');
-const desktopPreviewMessage = ref('');
+interface DesktopFilePreview {
+  previewType: 'text' | 'image' | 'unsupported';
+  textContent: string | null;
+  imageUrl: string | null;
+  truncated: boolean;
+  message: string | null;
+}
+
+const desktopPreview = shallowRef<DesktopFilePreview>();
+const desktopPreviewFailed = ref(false);
+const desktopPreviewImageFailed = ref(false);
 const desktopPreviewLoading = ref(false);
+const desktopPreviewText = computed(() =>
+  desktopPreview.value?.previewType === 'text'
+    ? (desktopPreview.value.textContent ?? '')
+    : ''
+);
 const previewContent = computed(() =>
   props.item?.summarize === 'file'
     ? desktopPreviewText.value
@@ -885,7 +911,9 @@ const displayContent = computed(() => {
   if (normalized) return normalized;
 
   if (props.item?.summarize === 'file')
-    return desktopPreviewMessage.value || t('searchPreview.noPreviewContent');
+    return desktopPreviewFailed.value
+      ? t('searchPreview.previewLoadFailed')
+      : desktopPreview.value?.message || t('searchPreview.noPreviewContent');
   return t('searchPreview.noContent');
 });
 
@@ -988,12 +1016,6 @@ const quickToolSourceText = computed(() => {
 
   return parts.join(' · ');
 });
-const quickToolFooterLeft = computed(() =>
-  t('searchPreview.quickTools.resultCount', { current: 1, total: 1 })
-);
-const quickToolFooterRight = computed(() =>
-  t('searchPreview.quickTools.cached')
-);
 
 const getQuickToolResultText = (): string => {
   const value = [quickToolOutputValue.value, quickToolOutputUnit.value]
@@ -1019,42 +1041,46 @@ async function copyQuickToolDetails() {
 }
 
 const filePreviewUrl = computed(() => {
-  if (!props.item?.content || !isImageFile.value) return '';
+  const path = desktopPreview.value?.imageUrl;
+  if (!path || desktopPreviewImageFailed.value) return '';
   try {
-    return convertFileSrc(props.item.content);
+    return convertFileSrc(path);
   } catch {
     return '';
   }
 });
 
+const desktopPreviewPath = computed(() =>
+  isFilePreview.value &&
+  canPreview.value &&
+  isPreviewVisible.value &&
+  props.panelVisible !== false
+    ? displayPath.value
+    : ''
+);
+
 watch(
-  () => props.item,
-  async (item, _, onCleanup) => {
+  [desktopPreviewPath, () => itemMetadata.value.modified],
+  async ([path], _, onCleanup) => {
     let cancelled = false;
     onCleanup(() => {
       cancelled = true;
     });
-    desktopPreviewText.value = '';
-    desktopPreviewMessage.value = '';
+    desktopPreview.value = undefined;
+    desktopPreviewFailed.value = false;
+    desktopPreviewImageFailed.value = false;
     desktopPreviewLoading.value = false;
 
-    if (!item || item.summarize !== 'file') return;
-    const path = displayPath.value;
     if (!path) return;
 
     desktopPreviewLoading.value = true;
     try {
-      const preview = await invoke<any>('preview_desktop_file', {
+      const preview = await invoke<DesktopFilePreview>('preview_desktop_file', {
         filePath: path
       });
-      if (cancelled) return;
-      desktopPreviewText.value =
-        typeof preview?.textContent === 'string' ? preview.textContent : '';
-      desktopPreviewMessage.value =
-        typeof preview?.message === 'string' ? preview.message : '';
+      if (!cancelled) desktopPreview.value = preview;
     } catch {
-      if (!cancelled)
-        desktopPreviewMessage.value = t('searchPreview.previewLoadFailed');
+      if (!cancelled) desktopPreviewFailed.value = true;
     } finally {
       if (!cancelled) desktopPreviewLoading.value = false;
     }
@@ -1456,10 +1482,6 @@ function formatDateText(value: unknown): string {
 
   .quick-tool-key {
     @apply inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded border border-search bg-search-hover text-xs text-search-secondary;
-  }
-
-  .quick-tool-status {
-    @apply flex flex-shrink-0 items-center justify-between border-t border-search pt-1 text-xs text-search-secondary;
   }
 
   .preview-header-actions {

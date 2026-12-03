@@ -31,61 +31,41 @@ impl DesktopFileWatcher {
 
         std::thread::spawn(move || {
             let debounce = Duration::from_millis(400);
-            let mut pending = false;
             let mut last_event = Instant::now();
-            let mut changed_paths: HashSet<PathBuf> = HashSet::new();
-            let mut removed_paths: HashSet<PathBuf> = HashSet::new();
+            let mut affected_paths = HashSet::new();
 
             loop {
                 match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(event) => {
-                        if matches!(event.kind, EventKind::Access(_)) {
-                            continue;
-                        }
-
-                        let filtered_paths: Vec<_> = event
-                            .paths
-                            .iter()
-                            .filter(|path| !is_windows_desktop_noise(path))
-                            .cloned()
-                            .collect();
-                        if filtered_paths.is_empty() {
-                            continue;
-                        }
-
-                        debug!(
-                            "[DesktopWatcher] recv kind={:?} paths={}",
+                        if !matches!(
                             event.kind,
-                            filtered_paths.len()
-                        );
-
-                        pending = true;
-                        last_event = Instant::now();
-
-                        for path in filtered_paths {
-                            match event.kind {
-                                EventKind::Create(_)
-                                | EventKind::Modify(ModifyKind::Data(_))
-                                | EventKind::Modify(ModifyKind::Metadata(_))
-                                | EventKind::Modify(ModifyKind::Name(_)) => {
-                                    changed_paths.insert(path);
-                                }
-                                EventKind::Remove(_) => {
-                                    removed_paths.insert(path);
-                                }
-                                _ => {}
-                            }
+                            EventKind::Create(_)
+                                | EventKind::Remove(_)
+                                | EventKind::Modify(
+                                    ModifyKind::Data(_)
+                                        | ModifyKind::Metadata(_)
+                                        | ModifyKind::Name(_)
+                                )
+                        ) {
+                            continue;
                         }
+
+                        affected_paths.extend(
+                            event
+                                .paths
+                                .into_iter()
+                                .filter(|path| !is_windows_desktop_noise(path)),
+                        );
+                        last_event = Instant::now();
                     }
                     Err(RecvTimeoutError::Timeout) => {
-                        if !pending || last_event.elapsed() < debounce {
+                        if affected_paths.is_empty() || last_event.elapsed() < debounce {
                             continue;
                         }
 
-                        let changed = changed_paths.drain().collect::<Vec<_>>();
-                        let removed = removed_paths.drain().collect::<Vec<_>>();
                         match crate::plugins::desktop_files::sync_desktop_file_changes(
-                            &changed, &removed,
+                            &desktop_path,
+                            &affected_paths,
                         ) {
                             Ok((changed_count, removed_count)) => debug!(
                                 "[DesktopWatcher] incremental sync changed={} removed={}",
@@ -96,7 +76,7 @@ impl DesktopFileWatcher {
                             }
                         }
 
-                        pending = false;
+                        affected_paths.clear();
                     }
                     Err(RecvTimeoutError::Disconnected) => {
                         debug!("[DesktopWatcher] event channel disconnected, stopping");

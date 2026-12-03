@@ -129,7 +129,11 @@ export function useSearchResultActions(options: UseSearchResultActionsOptions) {
 
   let running = false;
   async function runPrimaryAction(item: ContentType): Promise<void> {
-    if (running) return;
+    if (
+      running ||
+      (item.summarize === 'tool' && item.metadata?.action === 'status')
+    )
+      return;
     running = true;
     try {
       await runItemAction(item, options.getSearchQuery());

@@ -4,7 +4,6 @@ use crate::icon::{extract_app_icon, CachedIcon};
 use crate::search::{fuzzy_search, SearchResult};
 use dirs::desktop_dir;
 use log::warn;
-use lopdf::{content::Content, Document, Object};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -15,7 +14,6 @@ use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 use tauri::AppHandle;
 use walkdir::WalkDir;
-use zip::ZipArchive;
 
 #[derive(Debug, Clone)]
 struct DesktopFileInfo {
@@ -48,6 +46,7 @@ pub struct DesktopFilePreview {
 
 static DESKTOP_FILES_CACHE: LazyLock<Mutex<Option<Vec<DesktopFileInfo>>>> =
     LazyLock::new(|| Mutex::new(None));
+static DESKTOP_INDEX_WRITE: Mutex<()> = Mutex::new(());
 static DESKTOP_FILES_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static DESKTOP_ICON_REBUILD_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -223,6 +222,35 @@ fn build_desktop_file_info(path: &Path, include_icon: bool) -> Option<DesktopFil
     })
 }
 
+const DESKTOP_INDEX_MAX_DEPTH: usize = 3;
+
+fn desktop_file_paths(desktop: &Path, start: &Path) -> Vec<PathBuf> {
+    let Ok(relative) = start.strip_prefix(desktop) else {
+        return Vec::new();
+    };
+    let Some(remaining_depth) = DESKTOP_INDEX_MAX_DEPTH.checked_sub(relative.components().count())
+    else {
+        return Vec::new();
+    };
+    if start
+        .ancestors()
+        .take_while(|parent| *parent != desktop)
+        .any(|parent| parent.is_symlink())
+    {
+        return Vec::new();
+    }
+
+    WalkDir::new(start)
+        .max_depth(remaining_depth)
+        .follow_links(false)
+        .follow_root_links(start == desktop)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file() && is_supported_desktop_file(entry.path()))
+        .map(|entry| entry.into_path())
+        .collect()
+}
+
 fn scan_desktop_files_with_progress(progress_owner: Option<&str>) -> Vec<DesktopFileInfo> {
     let Some(desktop_path) = desktop_dir() else {
         warn!("未找到桌面目录，跳过桌面文件索引");
@@ -231,14 +259,7 @@ fn scan_desktop_files_with_progress(progress_owner: Option<&str>) -> Vec<Desktop
 
     let mut files = Vec::new();
     let mut current_paths = Vec::new();
-    let source_paths = WalkDir::new(desktop_path)
-        .max_depth(3)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_file() && is_supported_desktop_file(entry.path()))
-        .map(|entry| entry.into_path())
-        .collect::<Vec<_>>();
+    let source_paths = desktop_file_paths(&desktop_path, &desktop_path);
     let total = source_paths.len();
 
     if let Some(owner) = progress_owner {
@@ -365,6 +386,7 @@ pub fn initialize_desktop_files_cache_with_count() -> usize {
 }
 
 fn reconcile_desktop_files_cache() -> Result<usize, String> {
+    let _write = DESKTOP_INDEX_WRITE.lock().unwrap();
     db::ensure_plugin_storage("desktop-files").map_err(|e| e.to_string())?;
     let existing = load_desktop_files_from_db().unwrap_or_default();
     let existing_by_path = existing
@@ -379,16 +401,8 @@ fn reconcile_desktop_files_cache() -> Result<usize, String> {
     let mut changed = Vec::new();
     let mut seen = HashSet::new();
 
-    for entry in WalkDir::new(desktop_path)
-        .max_depth(3)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        let path = entry.path();
-        if !entry.file_type().is_file() || !is_supported_desktop_file(path) {
-            continue;
-        }
+    for path in desktop_file_paths(&desktop_path, &desktop_path) {
+        let path = path.as_path();
         let path_text = path.to_string_lossy().to_string();
         seen.insert(path_text.clone());
         let source_mtime = get_file_modified_timestamp(path);
@@ -426,33 +440,53 @@ fn reconcile_desktop_files_cache() -> Result<usize, String> {
     Ok(count)
 }
 
-/// 应用文件监听器的变化集合，只更新受影响的行。
+fn affected_desktop_files(desktop: &Path, affected_paths: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    affected_paths
+        .iter()
+        .filter(|path| {
+            !path
+                .ancestors()
+                .skip(1)
+                .any(|parent| affected_paths.contains(parent))
+        })
+        .flat_map(|path| desktop_file_paths(desktop, path))
+        .collect()
+}
+
+fn desktop_file_was_removed(
+    path: &Path,
+    affected_paths: &HashSet<PathBuf>,
+    current_paths: &HashSet<&Path>,
+) -> bool {
+    !current_paths.contains(path)
+        && path
+            .ancestors()
+            .any(|parent| affected_paths.contains(parent))
+}
+
+/// 对照变更后的文件系统，同步受影响的文件与目录。
 pub fn sync_desktop_file_changes(
-    changed_paths: &[PathBuf],
-    removed_paths: &[PathBuf],
+    desktop: &Path,
+    affected_paths: &HashSet<PathBuf>,
 ) -> Result<(usize, usize), String> {
+    let _write = DESKTOP_INDEX_WRITE.lock().unwrap();
     db::ensure_plugin_storage("desktop-files").map_err(|e| e.to_string())?;
     let existing = load_desktop_files_from_db().unwrap_or_default();
-    let mut removal_roots = removed_paths.to_vec();
-    let mut updates = Vec::new();
-
-    for path in changed_paths {
-        if let Some(file) = build_desktop_file_info(path, true) {
-            updates.push(file);
-        } else if !path.exists() {
-            removal_roots.push(path.clone());
-        }
-    }
+    let paths = affected_desktop_files(desktop, affected_paths);
+    let updates = paths
+        .iter()
+        .filter_map(|path| build_desktop_file_info(path, true))
+        .collect::<Vec<_>>();
+    let current_paths = updates
+        .iter()
+        .map(|item| Path::new(&item.content))
+        .collect::<HashSet<_>>();
 
     let removed_items = existing
         .iter()
         .filter(|item| {
-            let item_path = Path::new(&item.content);
-            removal_roots
-                .iter()
-                .any(|root| item_path == root || item_path.starts_with(root))
+            desktop_file_was_removed(Path::new(&item.content), affected_paths, &current_paths)
         })
-        .cloned()
         .collect::<Vec<_>>();
     let removed_ids = removed_items
         .iter()
@@ -479,6 +513,7 @@ pub fn refresh_missing_desktop_file_icons() -> usize {
         return 0;
     }
     let generation = DESKTOP_ICON_REBUILD_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    let _write = DESKTOP_INDEX_WRITE.lock().unwrap();
 
     let mut files = load_desktop_files_from_db().unwrap_or_default();
     let total_files = files.len();
@@ -549,6 +584,7 @@ pub fn refresh_desktop_files_cache_with_progress(owner: &str) -> usize {
 }
 
 fn refresh_desktop_files_cache_with_count_internal(progress_owner: Option<&str>) -> usize {
+    let _write = DESKTOP_INDEX_WRITE.lock().unwrap();
     if let Err(e) = db::ensure_plugin_storage("desktop-files") {
         warn!("初始化桌面文件插件存储失败: {}", e);
         return 0;
@@ -585,18 +621,18 @@ pub fn search_desktop_files(
     crate::app_config::require_plugin_enabled(&app_handle, "desktop-files")?;
     db::ensure_plugin_storage("desktop-files").map_err(|e| e.to_string())?;
 
-    let mut cache = DESKTOP_FILES_CACHE.lock().unwrap();
-    if cache.is_none() {
-        if let Some(files) = load_desktop_files_from_db() {
-            *cache = Some(files);
-        } else {
-            let files = load_desktop_files();
-            persist_desktop_files_cache(&files);
-            *cache = Some(files);
-        }
-    }
+    let cache = DESKTOP_FILES_CACHE.lock().unwrap();
+    let cache = if cache.is_some() {
+        cache
+    } else {
+        drop(cache);
+        let _write = DESKTOP_INDEX_WRITE.lock().unwrap();
+        let mut cache = DESKTOP_FILES_CACHE.lock().unwrap();
+        cache.get_or_insert_with(load_desktop_files);
+        cache
+    };
 
-    let files = cache.as_ref().unwrap();
+    let files = cache.as_deref().unwrap_or_default();
     let results = fuzzy_search(
         files,
         &query,
@@ -659,13 +695,6 @@ fn is_image_preview_extension(ext: &str) -> bool {
     matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg")
 }
 
-fn is_document_preview_extension(ext: &str) -> bool {
-    matches!(
-        ext,
-        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx"
-    )
-}
-
 fn truncate_preview_text(text: String, max_chars: usize) -> (String, bool) {
     let truncated = text.chars().count() > max_chars;
     if truncated {
@@ -675,155 +704,48 @@ fn truncate_preview_text(text: String, max_chars: usize) -> (String, bool) {
     }
 }
 
+const MAX_PREVIEW_CHARS: usize = 30_000;
+
+fn read_text_preview(reader: impl Read) -> Result<(String, bool), String> {
+    // A UTF-8 character takes up to four bytes. Leave room for one extra
+    // character to detect truncation without reading the rest of the file.
+    let mut bytes = Vec::new();
+    reader
+        .take(((MAX_PREVIEW_CHARS + 1) * 4) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("读取文本文件失败: {error}"))?;
+
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(truncate_preview_text(text, MAX_PREVIEW_CHARS)),
+        Err(error) => {
+            let valid_len = error.utf8_error().valid_up_to();
+            let valid_prefix = std::str::from_utf8(&error.as_bytes()[..valid_len])
+                .map_err(|error| format!("读取文本文件失败: {error}"))?;
+            if valid_prefix.chars().count() >= MAX_PREVIEW_CHARS {
+                return Ok((valid_prefix.chars().take(MAX_PREVIEW_CHARS).collect(), true));
+            }
+            Err(format!("读取文本文件失败: {error}"))
+        }
+    }
+}
+
 fn system_time_to_iso(time: SystemTime) -> Option<String> {
     let datetime = chrono::DateTime::<chrono::Utc>::from(time);
     Some(datetime.to_rfc3339())
 }
 
-fn extract_pdf_text(path: &Path) -> Result<String, String> {
-    let document = Document::load(path).map_err(|e| format!("读取 PDF 失败: {}", e))?;
-    let pages = document.get_pages();
-    let mut full_text = String::new();
-
-    for (_, page_id) in pages {
-        let content_data = document
-            .get_page_content(page_id)
-            .map_err(|e| format!("读取 PDF 页面内容失败: {}", e))?;
-        let content =
-            Content::decode(&content_data).map_err(|e| format!("解析 PDF 页面内容失败: {}", e))?;
-
-        for operation in content.operations {
-            match operation.operator.as_str() {
-                "Tj" | "'" | "\"" => {
-                    if let Some(Object::String(bytes, _)) = operation.operands.first() {
-                        full_text.push_str(&String::from_utf8_lossy(bytes));
-                        full_text.push('\n');
-                    }
-                }
-                "TJ" => {
-                    if let Some(Object::Array(items)) = operation.operands.first() {
-                        for item in items {
-                            if let Object::String(bytes, _) = item {
-                                full_text.push_str(&String::from_utf8_lossy(bytes));
-                            }
-                        }
-                        full_text.push('\n');
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let normalized = full_text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    Ok(normalized)
-}
-
-fn normalize_xml_text(mut text: String) -> Result<String, String> {
-    let tag_re =
-        regex::Regex::new(r"<[^>]+>").map_err(|e| format!("构建 XML 解析正则失败: {}", e))?;
-    text = tag_re.replace_all(&text, "").to_string();
-
-    let xml_entities = [
-        ("&amp;", "&"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&quot;", "\""),
-        ("&apos;", "'"),
-    ];
-    for (entity, value) in xml_entities {
-        text = text.replace(entity, value);
-    }
-
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n"))
-}
-
-fn extract_docx_text(path: &Path) -> Result<String, String> {
-    let file = fs::File::open(path).map_err(|e| format!("打开 DOCX 失败: {}", e))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| format!("解析 DOCX 失败: {}", e))?;
-    let mut document_xml = String::new();
-
-    archive
-        .by_name("word/document.xml")
-        .map_err(|e| format!("读取 DOCX 主文档失败: {}", e))?
-        .read_to_string(&mut document_xml)
-        .map_err(|e| format!("读取 DOCX 文本失败: {}", e))?;
-
-    let text = document_xml
-        .replace("</w:p>", "\n")
-        .replace("</w:tr>", "\n")
-        .replace("<w:tab/>", "\t");
-
-    normalize_xml_text(text)
-}
-
-fn extract_xlsx_text(path: &Path) -> Result<String, String> {
-    let file = fs::File::open(path).map_err(|e| format!("打开 XLSX 失败: {}", e))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| format!("解析 XLSX 失败: {}", e))?;
-
-    let mut shared_strings = String::new();
-    if let Ok(mut file) = archive.by_name("xl/sharedStrings.xml") {
-        file.read_to_string(&mut shared_strings)
-            .map_err(|e| format!("读取 XLSX sharedStrings 失败: {}", e))?;
-    }
-
-    let shared_text = if shared_strings.is_empty() {
-        String::new()
-    } else {
-        shared_strings
-            .replace("</si>", "\n")
-            .replace("</t>", "\n")
-            .replace("<rPh>", "")
-    };
-
-    normalize_xml_text(shared_text)
-}
-
-fn extract_pptx_text(path: &Path) -> Result<String, String> {
-    let file = fs::File::open(path).map_err(|e| format!("打开 PPTX 失败: {}", e))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| format!("解析 PPTX 失败: {}", e))?;
-    let mut texts = Vec::new();
-
-    for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|e| format!("读取 PPTX 条目失败: {}", e))?;
-        let name = entry.name().to_string();
-        if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
-            let mut xml = String::new();
-            entry
-                .read_to_string(&mut xml)
-                .map_err(|e| format!("读取 PPTX 幻灯片失败: {}", e))?;
-            let normalized =
-                normalize_xml_text(xml.replace("</a:p>", "\n").replace("</a:tr>", "\n"))?;
-            if !normalized.is_empty() {
-                texts.push(normalized);
-            }
-        }
-    }
-
-    Ok(texts.join("\n\n---\n\n"))
-}
-
 #[tauri::command]
-pub fn preview_desktop_file(
+pub async fn preview_desktop_file(
     app_handle: AppHandle,
     file_path: String,
 ) -> Result<DesktopFilePreview, String> {
     crate::app_config::require_plugin_enabled(&app_handle, "desktop-files")?;
-    db::ensure_plugin_storage("desktop-files").map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || read_desktop_file_preview(file_path))
+        .await
+        .map_err(|error| error.to_string())?
+}
 
+fn read_desktop_file_preview(file_path: String) -> Result<DesktopFilePreview, String> {
     let path = Path::new(&file_path);
     if !path.exists() {
         return Err(format!("文件不存在: {}", file_path));
@@ -864,9 +786,8 @@ pub fn preview_desktop_file(
     }
 
     if is_text_preview_extension(&extension) {
-        const MAX_PREVIEW_CHARS: usize = 30_000;
-        let content = fs::read_to_string(path).map_err(|e| format!("读取文本文件失败: {}", e))?;
-        let (text_content, truncated) = truncate_preview_text(content, MAX_PREVIEW_CHARS);
+        let file = fs::File::open(path).map_err(|error| format!("打开文本文件失败: {error}"))?;
+        let (text_content, truncated) = read_text_preview(file)?;
 
         return Ok(DesktopFilePreview {
             preview_type: "text".to_string(),
@@ -877,117 +798,9 @@ pub fn preview_desktop_file(
             image_url: None,
             size,
             created,
-            modified: None,
+            modified,
             truncated,
             message: None,
-        });
-    }
-
-    if is_document_preview_extension(&extension) {
-        const MAX_PREVIEW_CHARS: usize = 30_000;
-
-        if extension == "pdf" {
-            let extracted = extract_pdf_text(path).unwrap_or_default();
-            if !extracted.trim().is_empty() {
-                let (text_content, truncated) = truncate_preview_text(extracted, MAX_PREVIEW_CHARS);
-                return Ok(DesktopFilePreview {
-                    preview_type: "document_text".to_string(),
-                    file_path,
-                    file_name,
-                    extension,
-                    text_content: Some(text_content),
-                    image_url: None,
-                    size,
-                    created,
-                    modified: None,
-                    truncated,
-                    message: Some("PDF 文本预览（Enter 可使用系统默认程序打开原文件）".to_string()),
-                });
-            }
-        }
-
-        if extension == "docx" {
-            let extracted = extract_docx_text(path).unwrap_or_default();
-            if !extracted.trim().is_empty() {
-                let (text_content, truncated) = truncate_preview_text(extracted, MAX_PREVIEW_CHARS);
-                return Ok(DesktopFilePreview {
-                    preview_type: "document_text".to_string(),
-                    file_path,
-                    file_name,
-                    extension,
-                    text_content: Some(text_content),
-                    image_url: None,
-                    size,
-                    created,
-                    modified: None,
-                    truncated,
-                    message: Some(
-                        "DOCX 文本预览（Enter 可使用系统默认程序打开原文件）".to_string(),
-                    ),
-                });
-            }
-        }
-
-        if extension == "xlsx" {
-            let extracted = extract_xlsx_text(path).unwrap_or_default();
-            if !extracted.trim().is_empty() {
-                let (text_content, truncated) = truncate_preview_text(extracted, MAX_PREVIEW_CHARS);
-                return Ok(DesktopFilePreview {
-                    preview_type: "document_text".to_string(),
-                    file_path,
-                    file_name,
-                    extension,
-                    text_content: Some(text_content),
-                    image_url: None,
-                    size,
-                    created,
-                    modified: None,
-                    truncated,
-                    message: Some(
-                        "XLSX 文本预览（基于共享字符串抽取，Enter 可使用系统默认程序打开原文件）"
-                            .to_string(),
-                    ),
-                });
-            }
-        }
-
-        if extension == "pptx" {
-            let extracted = extract_pptx_text(path).unwrap_or_default();
-            if !extracted.trim().is_empty() {
-                let (text_content, truncated) = truncate_preview_text(extracted, MAX_PREVIEW_CHARS);
-                return Ok(DesktopFilePreview {
-                    preview_type: "document_text".to_string(),
-                    file_path,
-                    file_name,
-                    extension,
-                    text_content: Some(text_content),
-                    image_url: None,
-                    size,
-                    created,
-                    modified: None,
-                    truncated,
-                    message: Some(
-                        "PPTX 文本预览（按幻灯片抽取，Enter 可使用系统默认程序打开原文件）"
-                            .to_string(),
-                    ),
-                });
-            }
-        }
-
-        return Ok(DesktopFilePreview {
-            preview_type: "document".to_string(),
-            file_path,
-            file_name,
-            extension,
-            text_content: None,
-            image_url: None,
-            size,
-            created,
-            modified: None,
-            truncated: false,
-            message: Some(
-                "该文档暂不支持内嵌文本预览，按 Enter 可使用系统默认程序打开".to_string(),
-            ),
         });
     }
 
@@ -1004,4 +817,81 @@ pub fn preview_desktop_file(
         truncated: false,
         message: Some("该文件类型暂不支持快速预览".to_string()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn documents_are_searchable_without_a_preview() {
+        let temp = std::env::temp_dir().join(format!("snippets-doc-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&temp).unwrap();
+
+        for extension in ["PDF", "docx", "xlsx", "pptx"] {
+            let path = temp.join(format!("document.{extension}"));
+            fs::write(&path, "sample").unwrap();
+            let indexed = is_supported_desktop_file(&path);
+            let preview = read_desktop_file_preview(path.to_string_lossy().into_owned());
+            fs::remove_file(path).unwrap();
+
+            let preview = preview.unwrap();
+            assert!(indexed);
+            assert_eq!(preview.preview_type, "unsupported");
+            assert!(preview.text_content.is_none());
+        }
+
+        fs::remove_dir(temp).unwrap();
+    }
+
+    #[test]
+    fn directory_rename_replaces_descendants_within_index_depth() {
+        let desktop =
+            std::env::temp_dir().join(format!("snippets-desktop-test-{}", uuid::Uuid::new_v4()));
+        let old_dir = desktop.join("before");
+        let new_dir = desktop.join("after");
+        fs::create_dir_all(old_dir.join("nested").join("too-deep")).unwrap();
+        fs::write(old_dir.join("nested").join("note.txt"), "note").unwrap();
+        fs::write(
+            old_dir.join("nested").join("too-deep").join("skip.txt"),
+            "skip",
+        )
+        .unwrap();
+        let before = desktop_file_paths(&desktop, &desktop);
+
+        fs::rename(&old_dir, &new_dir).unwrap();
+        let new_file = new_dir.join("nested").join("note.txt");
+        let affected = HashSet::from([old_dir.clone(), new_dir, new_file.clone()]);
+        let updated_files = affected_desktop_files(&desktop, &affected);
+        let after = desktop_file_paths(&desktop, &desktop);
+        fs::remove_dir_all(&desktop).unwrap();
+
+        assert_eq!(before, vec![old_dir.join("nested").join("note.txt")]);
+        assert_eq!(after, vec![new_file.clone()]);
+        assert_eq!(updated_files, after);
+        let current = updated_files.iter().map(PathBuf::as_path).collect();
+        assert!(desktop_file_was_removed(&before[0], &affected, &current));
+        assert!(!desktop_file_was_removed(&new_file, &affected, &current));
+    }
+
+    #[test]
+    fn text_preview_stops_reading_and_keeps_complete_utf8_characters() {
+        let content = format!(
+            "{}{}{}",
+            "📝".repeat(MAX_PREVIEW_CHARS - 1),
+            "中",
+            "📝".repeat(10_000)
+        );
+        let mut reader = std::io::Cursor::new(content.as_bytes());
+        let (preview, truncated) = read_text_preview(&mut reader).unwrap();
+
+        assert!(truncated);
+        assert!(reader.position() < content.len() as u64);
+        assert_eq!(preview.chars().count(), MAX_PREVIEW_CHARS);
+        assert!(preview.ends_with('中'));
+        assert_eq!(
+            read_text_preview("中文".as_bytes()).unwrap(),
+            ("中文".to_string(), false)
+        );
+    }
 }

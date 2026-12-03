@@ -1,6 +1,7 @@
 import type { ContentType } from '@/types';
 import type { SearchSourceProvider } from '../search';
 import i18n from '@/i18n';
+import { evaluateArithmetic } from './arithmetic';
 
 type CurrencyCode = 'USD' | 'CNY' | 'EUR' | 'JPY' | 'HKD' | 'GBP';
 
@@ -168,6 +169,15 @@ const UNIT_ALIAS_PATTERN = Object.keys(UNIT_ALIASES)
   .map(escapeRegExp)
   .join('|');
 
+const CURRENCY_ALIAS_PATTERN = Object.keys(CURRENCY_ALIASES)
+  .sort((a, b) => b.length - a.length)
+  .map(escapeRegExp)
+  .join('|');
+const CURRENCY_QUERY_PATTERN = new RegExp(
+  `^([\\d.]+)\\s*(${CURRENCY_ALIAS_PATTERN})(?:\\s*(?:=|to|转(?:成|为)?|换算(?:成|为)?|等于多少|是多少|等于)?\\s*(${CURRENCY_ALIAS_PATTERN}))?$`,
+  'i'
+);
+
 const CHINESE_DIGITS: Record<string, number> = {
   零: 0,
   〇: 0,
@@ -281,31 +291,27 @@ const evaluateMath = (query: string): ContentType | null => {
   const expression = normalizeMathExpression(query);
   if (!expression) return null;
 
-  try {
-    const value = Function(`"use strict"; return (${expression})`)();
-    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-    const formatted = formatNumber(value);
-    return createResult(
-      'quick-tools-calc',
-      `${expression} = ${formatted}`,
-      formatted,
-      query,
-      {
-        tool: 'calculator',
-        toolName: '计算器',
-        input: expression,
-        outputValue: formatted,
-        outputUnit: '',
-        rows: [
-          { label: '原始输入', value: query },
-          { label: '表达式', value: expression },
-          { label: '展示策略', value: '结果列表显示摘要，右侧展示结构化答案' }
-        ]
-      }
-    );
-  } catch {
-    return null;
-  }
+  const value = evaluateArithmetic(expression);
+  if (value === null) return null;
+  const formatted = formatNumber(value);
+  return createResult(
+    'quick-tools-calc',
+    `${expression} = ${formatted}`,
+    formatted,
+    query,
+    {
+      tool: 'calculator',
+      toolName: '计算器',
+      input: expression,
+      outputValue: formatted,
+      outputUnit: '',
+      rows: [
+        { label: '原始输入', value: query },
+        { label: '表达式', value: expression },
+        { label: '展示策略', value: '结果列表显示摘要，右侧展示结构化答案' }
+      ]
+    }
+  );
 };
 
 const parseUnitConversion = (query: string) => {
@@ -386,43 +392,30 @@ const resolveCurrency = (value: string): CurrencyDefinition | null =>
   null;
 
 const parseCurrencyConversion = (query: string) => {
-  const normalized = query.trim();
-  const match = normalized.match(
-    /^([\d.]+)\s*([a-zA-Z]+|[\u4e00-\u9fa5]+)\s*(?:=|to|转|换算(?:成)?|是多少)?\s*([a-zA-Z]+|[\u4e00-\u9fa5]+)$/i
-  );
-  const shortMatch = normalized.match(
-    /^([\d.]+)\s*([a-zA-Z]+|[\u4e00-\u9fa5]+)$/i
-  );
-
-  if (match) {
-    const amount = Number(match[1]);
-    const from = resolveCurrency(match[2]);
-    const to = resolveCurrency(match[3]);
-    if (Number.isFinite(amount) && from && to && from.code !== to.code) {
-      return { amount, from, to };
-    }
-  }
-
-  if (shortMatch) {
-    const amount = Number(shortMatch[1]);
-    const from = resolveCurrency(shortMatch[2]);
-    const to = resolveCurrency(DEFAULT_CURRENCY_TARGET);
-    if (!Number.isFinite(amount) || !from || !to || from.code === to.code)
-      return null;
-    return { amount, from, to };
-  }
-
-  return null;
+  const match = query.trim().replace(/＝/g, '=').match(CURRENCY_QUERY_PATTERN);
+  if (!match) return null;
+  const amount = Number(match[1]);
+  const from = resolveCurrency(match[2]);
+  const to = resolveCurrency(match[3] ?? DEFAULT_CURRENCY_TARGET);
+  if (!Number.isFinite(amount) || !from || !to || from.code === to.code)
+    return null;
+  return { amount, from, to };
 };
 
-const convertCurrency = async (query: string): Promise<ContentType | null> => {
+const convertCurrency = async (
+  query: string,
+  fetchRate: typeof fetch
+): Promise<ContentType | null> => {
   const conversion = parseCurrencyConversion(query);
   if (!conversion) return null;
 
   try {
     const url = `https://api.frankfurter.dev/v2/rate/${conversion.from.code}/${conversion.to.code}`;
-    const response = await fetch(url);
-    if (!response.ok) return null;
+    // Return a status before the host's search provider timeout.
+    const response = await fetchRate(url, {
+      signal: AbortSignal.timeout(1800)
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = (await response.json()) as {
       date?: string;
       base?: string;
@@ -430,15 +423,17 @@ const convertCurrency = async (query: string): Promise<ContentType | null> => {
       rate?: number;
     };
     const value =
-      typeof data.rate === 'number' ? data.rate * conversion.amount : undefined;
-    if (typeof value !== 'number') return null;
+      typeof data.rate === 'number' && data.rate > 0
+        ? data.rate * conversion.amount
+        : Number.NaN;
+    if (!Number.isFinite(value)) throw new Error('Invalid exchange rate');
     const rateDate = data.date;
 
     const result = formatNumber(value);
     return createResult(
       'quick-tools-currency',
       `${formatNumber(conversion.amount)} ${conversion.from.code} = ${result} ${conversion.to.code}`,
-      `${result} ${conversion.to.code} · ${i18n.global.t('searchPreview.quickTools.date', { date: rateDate ?? i18n.global.t('searchPreview.quickTools.latestDate') })}`,
+      `${result} ${conversion.to.code}`,
       query,
       {
         tool: 'currency-converter',
@@ -461,11 +456,22 @@ const convertCurrency = async (query: string): Promise<ContentType | null> => {
       }
     );
   } catch {
-    return null;
+    const { from, to } = conversion;
+    return createResult(
+      'quick-tools-currency-unavailable',
+      i18n.global.t('searchPreview.quickTools.currencyUnavailable', {
+        pair: `${from.code} → ${to.code}`
+      }),
+      i18n.global.t('searchPreview.quickTools.currencyRetry'),
+      query,
+      { action: 'status', tool: 'currency-converter' }
+    );
   }
 };
 
-export const quickToolsSearchProvider: SearchSourceProvider = {
+export const createQuickToolsSearchProvider = (
+  fetchRate: typeof fetch
+): SearchSourceProvider => ({
   pluginId: 'quick-tools',
   source: 'quick-tools',
   async search(query) {
@@ -476,7 +482,7 @@ export const quickToolsSearchProvider: SearchSourceProvider = {
     const mathResult = evaluateMath(query);
     if (mathResult) items.push(mathResult);
 
-    const currencyResult = await convertCurrency(query);
+    const currencyResult = await convertCurrency(query, fetchRate);
     if (currencyResult) items.push(currencyResult);
 
     return [
@@ -486,4 +492,8 @@ export const quickToolsSearchProvider: SearchSourceProvider = {
       }
     ];
   }
-};
+});
+
+export const quickToolsSearchProvider = createQuickToolsSearchProvider(
+  (input, init) => fetch(input, init)
+);

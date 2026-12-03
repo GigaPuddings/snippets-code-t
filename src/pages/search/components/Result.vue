@@ -137,7 +137,7 @@
           <kbd>↓</kbd>
           {{ t('searchResult.select') }}
         </span>
-        <span v-if="selectedItem" class="footer-hint">
+        <span v-if="primaryActionLabel" class="footer-hint">
           <kbd>↵</kbd>
           {{ primaryActionLabel }}
         </span>
@@ -233,8 +233,11 @@ const activeTab = ref<SummarizeType>('text');
 const selectedItem = ref<ContentType | null>(null);
 const primaryActionLabel = computed(() => {
   const item = selectedItem.value;
+  if (!item) return '';
   if (item?.summarize === 'tool')
-    return t('searchPreview.quickTools.copyResult');
+    return item.metadata?.action === 'status'
+      ? ''
+      : t('searchPreview.quickTools.copyResult');
   if (item?.type === 'code') return t('searchResult.insertSnippet');
   if (item?.type === 'note') return t('searchResult.openNote');
   if (item?.summarize === 'search') return t('searchResult.search');
