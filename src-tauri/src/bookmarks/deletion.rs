@@ -1,6 +1,6 @@
 //! Offline writes use indexed provenance, browser process checks and persistent backups.
 mod chromium_sync;
-use super::{get_all_browser_bookmark_paths, BookmarkSource};
+use super::{get_all_browser_bookmark_paths, is_chrome_account_bookmark_file, BookmarkSource};
 use md5::{Digest as Md5Digest, Md5};
 use rusqlite::{
     backup::{Backup, StepResult},
@@ -110,6 +110,10 @@ fn require_browser_closed(browser: &str, names: &[String]) -> Result<(), String>
 }
 
 fn trusted_path(source: &BookmarkSource, allowed: &[PathBuf]) -> Result<PathBuf, String> {
+    let stored_path = Path::new(&source.storage_path);
+    if is_chrome_account_bookmark_file(stored_path) {
+        return Err("请在 Chrome 中管理账号书签".into());
+    }
     if source.node_id.is_empty() || source.url.is_empty() {
         return Err("来源缺少节点信息，请重新扫描书签".into());
     }
@@ -123,7 +127,6 @@ fn trusted_path(source: &BookmarkSource, allowed: &[PathBuf]) -> Result<PathBuf,
         return Err("书签路径不在当前已发现的浏览器配置文件中，请重新扫描".into());
     }
     // Preserve the scanner's spelling; canonical Windows paths add the \\?\ prefix.
-    let stored_path = Path::new(&source.storage_path);
     let profile = stored_path.parent().ok_or("书签缺少配置文件目录")?;
     let key = hex::encode(Sha256::digest(
         profile.to_string_lossy().to_lowercase().as_bytes(),
@@ -148,11 +151,10 @@ pub fn deletion_status(sources: &[BookmarkSource]) -> Vec<BookmarkDeleteStatus> 
     sources
         .iter()
         .map(|source| {
-            let outcome = processes
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|names| require_browser_closed(&source.browser, names))
-                .and_then(|()| trusted_path(source, &allowed).map(|_| ()));
+            let outcome = trusted_path(source, &allowed).and_then(|_| {
+                let names = processes.as_ref().map_err(Clone::clone)?;
+                require_browser_closed(&source.browser, names)
+            });
             BookmarkDeleteStatus {
                 profile_key: source.profile_key.clone(),
                 node_id: source.node_id.clone(),

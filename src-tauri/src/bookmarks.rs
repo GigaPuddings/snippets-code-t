@@ -18,6 +18,18 @@ use uuid::Uuid;
 mod deletion;
 pub use deletion::{cleanup_legacy_bridge, delete_sources, deletion_status, BookmarkDeleteStatus};
 
+const CHROME_ACCOUNT_BOOKMARKS: &str = "AccountBookmarks";
+
+fn is_chrome_account_bookmark_file(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name == CHROME_ACCOUNT_BOOKMARKS)
+}
+
+fn is_chromium_bookmark_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "Bookmarks")
+        || is_chrome_account_bookmark_file(path)
+}
+
 // 从URL提取域名作为标题
 fn get_domain_name(url_str: &str) -> Option<String> {
     url::Url::parse(url_str).ok().and_then(|u| {
@@ -70,8 +82,15 @@ impl BookmarkSource {
         title: &str,
     ) -> Self {
         let profile = storage.parent().unwrap_or(storage);
+        // Chrome can reuse a node ID in its local and account stores. Keep
+        // existing local profile keys and give the account store its own key.
+        let identity = if is_chrome_account_bookmark_file(storage) {
+            storage
+        } else {
+            profile
+        };
         let profile_key = hex::encode(Sha256::digest(
-            profile.to_string_lossy().to_lowercase().as_bytes(),
+            identity.to_string_lossy().to_lowercase().as_bytes(),
         ));
         Self {
             browser: browser.into(),
@@ -217,7 +236,7 @@ fn get_all_browser_favicon_paths() -> Vec<PathBuf> {
     paths.extend(
         get_all_browser_bookmark_paths()
             .into_iter()
-            .filter(|path| path.file_name().is_some_and(|name| name == "Bookmarks"))
+            .filter(|path| is_chromium_bookmark_file(path))
             .filter_map(|path| path.parent().map(|parent| parent.join("Favicons")))
             .filter(|path| path.is_file()),
     );
@@ -469,8 +488,12 @@ fn get_firefox_bookmarks_files() -> Vec<PathBuf> {
 }
 
 fn get_chromium_profile_bookmark_paths(base_path: &Path) -> Vec<PathBuf> {
+    get_chromium_profile_storage_paths(base_path, "Bookmarks")
+}
+
+fn get_chromium_profile_storage_paths(base_path: &Path, file_name: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    let root_bookmarks = base_path.join("Bookmarks");
+    let root_bookmarks = base_path.join(file_name);
     if root_bookmarks.is_file() {
         paths.push(root_bookmarks);
     }
@@ -480,7 +503,7 @@ fn get_chromium_profile_bookmark_paths(base_path: &Path) -> Vec<PathBuf> {
             if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
                 continue;
             }
-            let bookmarks = entry.path().join("Bookmarks");
+            let bookmarks = entry.path().join(file_name);
             if bookmarks.is_file() {
                 paths.push(bookmarks);
             }
@@ -581,12 +604,19 @@ fn extract_firefox_bookmarks(db_path: &Path) -> Option<Vec<BookmarkInfo>> {
 
 // 获取Chrome浏览器书签路径
 fn get_chrome_bookmarks_paths() -> Vec<PathBuf> {
-    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        return get_chromium_profile_bookmark_paths(
-            &PathBuf::from(local_app_data).join(r"Google\Chrome\User Data"),
-        );
-    }
-    Vec::new()
+    std::env::var_os("LOCALAPPDATA")
+        .map(|path| get_chrome_bookmarks_paths_in(Path::new(&path)))
+        .unwrap_or_default()
+}
+
+fn get_chrome_bookmarks_paths_in(local_app_data: &Path) -> Vec<PathBuf> {
+    let root = local_app_data.join(r"Google\Chrome\User Data");
+    let mut paths = get_chromium_profile_bookmark_paths(&root);
+    paths.extend(get_chromium_profile_storage_paths(
+        &root,
+        CHROME_ACCOUNT_BOOKMARKS,
+    ));
+    paths
 }
 
 fn get_edge_bookmarks_paths() -> Vec<PathBuf> {
@@ -820,16 +850,7 @@ fn append_bookmark_fingerprint_tokens(
 }
 
 fn chromium_bookmark_fingerprint_tokens(path: &Path) -> Option<Vec<String>> {
-    let content = fs::read_to_string(path).ok()?;
-    let json = serde_json::from_str::<serde_json::Value>(&content).ok()?;
-    let roots = json.get("roots")?;
-    let mut bookmarks = Vec::new();
-    for root_name in ["bookmark_bar", "other", "synced"] {
-        if let Some(root) = roots.get(root_name) {
-            bookmarks.extend(extract_bookmarks_with_source(root, "chromium", path, &[]));
-        }
-    }
-
+    let bookmarks = extract_chromium_bookmarks(path, "chromium")?;
     let mut tokens = Vec::new();
     append_bookmark_fingerprint_tokens(&mut tokens, "chromium", path, bookmarks);
     Some(tokens)
@@ -891,7 +912,7 @@ fn semantic_bookmark_fingerprint(chromium_paths: &[PathBuf], firefox_paths: &[Pa
 pub fn browser_bookmarks_source_fingerprint() -> String {
     let chromium_paths = get_all_browser_bookmark_paths()
         .into_iter()
-        .filter(|path| path.file_name().is_some_and(|name| name == "Bookmarks"))
+        .filter(|path| is_chromium_bookmark_file(path))
         .collect::<Vec<_>>();
     let firefox_paths = get_firefox_bookmarks_files();
     let source_state = bookmark_source_state_fingerprint(&chromium_paths, &firefox_paths);
@@ -1067,6 +1088,59 @@ fn extract_bookmarks_with_source(
         _ => {}
     }
     bookmarks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn discovers_and_indexes_chrome_account_bookmarks() {
+        let root = std::env::temp_dir().join(format!("snippets-chrome-test-{}", Uuid::new_v4()));
+        let profile = root.join(r"Google\Chrome\User Data").join("Profile 2");
+        fs::create_dir_all(&profile).unwrap();
+        let local = profile.join("Bookmarks");
+        let account = profile.join("AccountBookmarks");
+        let backup = profile.join("AccountBookmarks.bak");
+        let document = |title: &str| {
+            json!({"roots": {"bookmark_bar": {"type": "folder", "name": "Bookmarks bar",
+                "children": [{"type": "url", "id": "5", "name": title, "url": "https://example.test/"}]}}})
+            .to_string()
+        };
+        fs::write(&local, document("Personal bookmark")).unwrap();
+        fs::write(&account, document("Account bookmark")).unwrap();
+        fs::write(&backup, document("Backup")).unwrap();
+
+        let discovered = get_chrome_bookmarks_paths_in(&root);
+        let indexed_paths = discovered
+            .iter()
+            .filter(|path| is_chromium_bookmark_file(path))
+            .cloned()
+            .collect::<Vec<_>>();
+        let indexed = aggregate_bookmark_sources(
+            discovered
+                .iter()
+                .flat_map(|path| extract_chromium_bookmarks(path, "Chrome").unwrap())
+                .collect(),
+        );
+        let fingerprint_before = semantic_bookmark_fingerprint(std::slice::from_ref(&local), &[]);
+        let fingerprint_with_account = semantic_bookmark_fingerprint(&indexed_paths, &[]);
+        fs::write(&account, document("Renamed account bookmark")).unwrap();
+        let changed_fingerprint = semantic_bookmark_fingerprint(&indexed_paths, &[]);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(discovered, [local, account.clone()]);
+        assert_ne!(fingerprint_before, fingerprint_with_account);
+        assert_ne!(fingerprint_with_account, changed_fingerprint);
+        assert_eq!(indexed.len(), 1);
+        assert_eq!(indexed[0].title, "Personal bookmark");
+        let sources = &indexed[0].sources;
+        assert_eq!(sources.len(), 2);
+        assert!(sources.iter().all(|source| source.browser == "Chrome"));
+        assert_eq!(sources[1].storage_path, account.to_string_lossy());
+        assert_ne!(sources[0].profile_key, sources[1].profile_key);
+    }
 }
 
 // 在背景线程中加载书签图标 (无通知版本)
