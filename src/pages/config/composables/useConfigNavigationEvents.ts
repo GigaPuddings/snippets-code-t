@@ -90,8 +90,14 @@ export function useConfigNavigationEvents(deps: ConfigNavigationEventsDeps) {
     if (!stored) return;
 
     try {
-      const { fragmentId, categoryId, preview, searchQuery, timestamp } =
-        JSON.parse(stored) as PendingConfigContent;
+      const {
+        fragmentId,
+        categoryId,
+        preview,
+        searchQuery,
+        searchMatch,
+        timestamp
+      } = JSON.parse(stored) as PendingConfigContent;
       if (!isPendingFresh(timestamp)) return;
       await openConfigContentSearch(
         deps.router,
@@ -99,7 +105,8 @@ export function useConfigNavigationEvents(deps: ConfigNavigationEventsDeps) {
           path: getConfigContentPath(fragmentId, categoryId),
           query: preview || pending === null ? { preview: '1' } : undefined
         },
-        typeof searchQuery === 'string' ? searchQuery : ''
+        typeof searchQuery === 'string' ? searchQuery : '',
+        { literal: true, match: searchMatch }
       );
     } catch (error) {
       deps.modalMsg(

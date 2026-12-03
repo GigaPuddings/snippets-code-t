@@ -57,11 +57,13 @@ export const createEngineShortcutResult = (
 
 export const openSearchEngine = async (
   engine: SearchEngine,
-  query: string
+  query: string,
+  afterOpen: () => Promise<void> = () =>
+    invoke('show_hide_window_command', { label: 'search' })
 ): Promise<void> => {
   const searchUrl = engine.url.replace('%s', encodeURIComponent(query || ''));
   await invoke('open_url', { url: searchUrl });
-  await invoke('show_hide_window_command', { label: 'search' });
+  await afterOpen();
 };
 
 export const getDefaultSearchEngine = (

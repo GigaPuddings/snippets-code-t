@@ -190,7 +190,13 @@ function close(): void {
 
 // The overlay owns Escape even when focus has moved to the page behind it.
 function handleWindowEscape(event: KeyboardEvent): void {
-  if (!props.modelValue || event.key !== 'Escape' || event.isComposing) return;
+  if (
+    !props.modelValue ||
+    event.key !== 'Escape' ||
+    event.isComposing ||
+    event.keyCode === 229
+  )
+    return;
   event.preventDefault();
   event.stopImmediatePropagation();
   close();
@@ -238,6 +244,7 @@ function scrollActiveIntoView(): void {
 
 function handleKeydown(event: KeyboardEvent): void {
   event.stopPropagation();
+  if (event.isComposing || event.keyCode === 229) return;
 
   if (event.key === 'ArrowDown') {
     event.preventDefault();
@@ -289,7 +296,7 @@ async function openConfigContent(
     getRawSearchResultId(item),
     item.category_id
   );
-  await openConfigContentSearch(router, { path }, query, true);
+  await openConfigContentSearch(router, { path }, query, { replace: true });
 }
 
 async function openFolderResult(item: ConfigSearchResult): Promise<void> {

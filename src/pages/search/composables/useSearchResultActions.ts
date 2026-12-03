@@ -5,10 +5,12 @@ import { getSearchResultLaunchPath } from './useSearchResultPaths';
 import { modal } from '@/utils/modal';
 import { openSearchResultInConfig } from './openConfigContent';
 import { openProductSearchResult } from './productNavigation';
+import type { ContentSearchMatch } from '@/utils/config-navigation';
 
 interface UseSearchResultActionsOptions {
   onClearSearch: () => void;
   getSearchQuery: () => string | undefined;
+  getSearchMatch?: (item: ContentType) => ContentSearchMatch | undefined;
   clipboard?: Pick<Clipboard, 'writeText'>;
   copySuccessMessage?: string;
   copyFailedMessage?: string;
@@ -26,15 +28,11 @@ export function canCopySearchResultSnippet(item: ContentType): boolean {
 export function useSearchResultActions(options: UseSearchResultActionsOptions) {
   const clipboard = options.clipboard ?? navigator.clipboard;
 
-  async function showHideWindow(): Promise<void> {
+  async function closeSearchWindow(): Promise<void> {
     await invoke('show_hide_window_command', {
       label: 'search',
       context: 'selectItem'
     });
-  }
-
-  async function closeSearchWindow(): Promise<void> {
-    await showHideWindow();
   }
 
   async function runAfterClosingSearchWindow(
@@ -64,10 +62,15 @@ export function useSearchResultActions(options: UseSearchResultActionsOptions) {
     );
   }
 
-  async function openNoteItem(item: ContentType, searchQuery?: string) {
+  async function openNoteItem(
+    item: ContentType,
+    searchQuery?: string,
+    searchMatch?: ContentSearchMatch
+  ) {
     await openSearchResultInConfig({
       item,
       searchQuery,
+      searchMatch,
       closeSearchWindow
     }).catch(() => undefined);
   }
@@ -101,13 +104,18 @@ export function useSearchResultActions(options: UseSearchResultActionsOptions) {
     }
   }
 
-  function getItemPrimaryAction(item: ContentType, searchQuery?: string) {
+  function getItemPrimaryAction(
+    item: ContentType,
+    searchQuery?: string,
+    searchMatch?: ContentSearchMatch
+  ) {
     if (item.summarize === 'app') return () => openAppItem(item);
     if (item.summarize === 'bookmark' || item.summarize === 'search')
       return () => openExternalItem(item);
     if (item.summarize === 'file') return () => openFileItem(item);
     if (item.summarize === 'tool') return () => copyToolResult(item);
-    if (item.type === 'note') return () => openNoteItem(item, searchQuery);
+    if (item.type === 'note')
+      return () => openNoteItem(item, searchQuery, searchMatch);
     return () => copyAndInsertSnippet(item);
   }
 
@@ -131,35 +139,31 @@ export function useSearchResultActions(options: UseSearchResultActionsOptions) {
   }
 
   async function runItemAction(item: ContentType, searchQuery?: string) {
+    const recordHistory = () =>
+      invoke('add_search_history', {
+        id: getPrimarySearchHistoryKey(item)
+      }).catch((error) =>
+        logger.error('[搜索窗口] Failed to add search history:', error)
+      );
     if (item.searchAction) {
       try {
         await openProductSearchResult(item);
-        await invoke('add_search_history', {
-          id: getPrimarySearchHistoryKey(item)
-        }).catch((error) =>
-          logger.error('[搜索窗口] Failed to add search history:', error)
-        );
-        options.onClearSearch();
+        void recordHistory();
+        if (options.getSearchQuery() === searchQuery) options.onClearSearch();
       } catch (error) {
         logger.error('[搜索窗口] Navigation failed:', error);
         modal.error(String(error));
       }
       return;
     }
-    try {
-      await invoke('add_search_history', {
-        id: getPrimarySearchHistoryKey(item)
-      });
-    } catch (error) {
-      logger.error('[搜索窗口] Failed to add search history:', error);
-    }
-
+    const searchMatch =
+      item.type === 'note' ? options.getSearchMatch?.(item) : undefined;
+    void recordHistory();
     options.onClearSearch();
-    await getItemPrimaryAction(item, searchQuery)();
+    await getItemPrimaryAction(item, searchQuery, searchMatch)();
   }
 
   return {
-    showHideWindow,
     runPrimaryAction,
     canCopySnippet: canCopySearchResultSnippet,
     copySnippetToClipboard

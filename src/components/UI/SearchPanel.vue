@@ -111,7 +111,7 @@ watch(
 );
 
 const handleKeydown = (event: KeyboardEvent): void => {
-  if (event.isComposing) return;
+  if (event.isComposing || event.keyCode === 229) return;
   if (!['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(event.key)) return;
   event.preventDefault();
   event.stopPropagation();

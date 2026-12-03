@@ -14,12 +14,8 @@ export type FocusMode = 'SEARCH' | 'LIST' | 'TAB';
 export interface UseFocusModeReturn {
   /** 当前焦点模式 */
   currentMode: Ref<FocusMode>;
-  /** 是否可以切换到列表模式 */
-  canSwitchToList: Ref<boolean>;
   /** 设置焦点模式 */
   setMode: (mode: FocusMode) => void;
-  /** 设置是否可以切换到列表 */
-  setCanSwitchToList: (can: boolean) => void;
   /** 是否在搜索框模式 */
   isSearchMode: ComputedRef<boolean>;
   /** 是否在列表模式 */
@@ -32,7 +28,6 @@ export interface UseFocusModeReturn {
 
 // 全局单例状态，确保所有组件共享同一个状态
 const currentMode = ref<FocusMode>('SEARCH');
-const canSwitchToList = ref(false); // 是否可以切换到列表（有搜索结果）
 
 // 调试模式：设置为 true 可以在控制台看到焦点模式切换
 const DEBUG_MODE = false;
@@ -69,14 +64,6 @@ export function useFocusMode(): UseFocusModeReturn {
     }
   };
 
-  /**
-   * 设置是否可以切换到列表
-   * @param can - 是否可以切换
-   */
-  const setCanSwitchToList = (can: boolean): void => {
-    canSwitchToList.value = can;
-  };
-
   // 判断是否在搜索框模式
   const isSearchMode = computed(() => currentMode.value === 'SEARCH');
 
@@ -95,9 +82,7 @@ export function useFocusMode(): UseFocusModeReturn {
 
   return {
     currentMode,
-    canSwitchToList,
     setMode,
-    setCanSwitchToList,
     isSearchMode,
     isListMode,
     isTabMode,

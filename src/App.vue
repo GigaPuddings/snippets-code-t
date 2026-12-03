@@ -29,6 +29,7 @@ function handleGlobalEscape(event: KeyboardEvent): void {
     event.key !== 'Escape' ||
     event.defaultPrevented ||
     event.isComposing ||
+    event.keyCode === 229 ||
     event.repeat
   )
     return;

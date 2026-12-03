@@ -13,6 +13,7 @@ import Sparkles from '~icons/lucide/sparkles';
 import { useI18n } from 'vue-i18n';
 import { usePluginStore } from '@/store';
 import { openNewLocalAiChat } from '@/api/localAi';
+import { closeWindowByLabel } from '@/utils/window-shortcuts';
 
 const { t } = useI18n();
 const pluginStore = usePluginStore();
@@ -27,7 +28,7 @@ const {
   clearSearch,
   toggleDeepSearch
 } = useSearch({ showRecentActionsOnEmpty: false });
-const { isSearchMode, setMode, canSwitchToList } = useFocusMode();
+const { isSearchMode, setMode } = useFocusMode();
 
 const searchRef = ref<HTMLElement | null>(null);
 const searchInputRef = ref<HTMLInputElement | null>(null);
@@ -42,8 +43,7 @@ const { handleKeyDown } = useSearchKeyboard({
   searchInputRef,
   resultRef,
   isSearchMode,
-  canSwitchToList,
-  searchResultsLength: computed(() => searchResults.value.length),
+  canSwitchToList: hasResults,
   handleEnterSearch
 });
 
@@ -61,6 +61,17 @@ const handleBackToSearch = (): void => {
   setMode('SEARCH');
   searchInputRef.value?.focus();
 };
+
+watch(hasResults, (available) => {
+  // An index refresh can remove the list while keyboard navigation owns focus.
+  if (!available && !isSearchMode.value && searchText.value.trim()) {
+    setMode('SEARCH');
+    const focused = document.activeElement;
+    if (focused === document.body || focused?.closest('.result-container')) {
+      searchInputRef.value?.focus();
+    }
+  }
+});
 
 /**
  * 打开配置窗口
@@ -131,6 +142,7 @@ const handleAiChatShortcut = (event: KeyboardEvent): void => {
     !isEnter ||
     (!event.ctrlKey && !event.metaKey) ||
     event.isComposing ||
+    event.keyCode === 229 ||
     event.repeat ||
     !showAiEntry.value
   ) {
@@ -146,25 +158,38 @@ const handleSearchKeyDown = async (event: Event): Promise<void> => {
   await handleKeyDown(event);
 };
 
+const closeSearch = async (): Promise<void> => {
+  clearSearch();
+  await closeWindowByLabel('main');
+};
+
+const handleEscape = (event: KeyboardEvent): void => {
+  if (
+    event.key !== 'Escape' ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229
+  )
+    return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) void closeSearch();
+};
+
 onMounted(async () => {
   // Capture the shortcut at window level so Element Plus input forwarding and
   // result-list keyboard listeners cannot consume Ctrl+Enter first.
   window.addEventListener('keydown', handleAiChatShortcut, true);
+  document.addEventListener('keydown', handleEscape);
 
   // The webview can already be mounted while its window is hidden.
   // Focus explicitly so input works before a pointer-enter event occurs.
   void focusSearchWindow();
 
   unlistenWindowFocused = await listen('windowFocused', () => {
-    // 窗口聚焦时，重置到搜索框模式
-    setMode('SEARCH');
-    // 如果输入框有值选中文本，没有则聚焦
-    if (searchText.value) {
-      resultRef.value?.switchTab('text');
-      searchInputRef.value?.select();
-    } else {
-      searchInputRef.value?.focus();
-    }
+    if (searchText.value) resultRef.value?.switchTab('text');
+    handleBackToSearch();
+    if (searchText.value) searchInputRef.value?.select();
   });
 
   // 监听重置搜索状态事件（当窗口被其他操作关闭时）
@@ -177,6 +202,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  document.removeEventListener('keydown', handleEscape);
   window.removeEventListener('keydown', handleAiChatShortcut, true);
   unlistenWindowFocused?.();
   unlistenResetSearchState?.();
@@ -229,7 +255,7 @@ onUnmounted(() => {
         :class="{ hidden: !hasSearchQuery }"
         @toggle-deep-search="toggleDeepSearch"
         @back-to-search="handleBackToSearch"
-        @close="getCurrentWindow().hide()"
+        @close="closeSearch"
       >
         <template #status>
           <p
@@ -249,8 +275,12 @@ onUnmounted(() => {
           <p
             v-if="hasSearchQuery && !isSearching && !hasResults"
             class="px-3 py-4 text-ui-caption text-search-secondary"
+            role="status"
           >
-            {{ t('search.noResults') }}
+            <span class="block font-medium text-search">
+              {{ t('search.noResults') }}
+            </span>
+            <span class="mt-1 block">{{ t('search.suggestRelax') }}</span>
           </p>
         </template>
         <template #aiAction>

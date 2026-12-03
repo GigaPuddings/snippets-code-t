@@ -81,6 +81,60 @@ describe('quick search keyword highlighting', () => {
 
     expect(display.getDisplayTitle(item)).toBe(item.title);
     expect(display.getDisplayContentHighlighted(item)).toBe(item.content);
+    expect(display.getContentMatches(item)).toEqual([]);
+  });
+
+  it.each(['code', 'note'] as const)(
+    'shows context from multiple matching lines of a %s result',
+    (type) => {
+      const display = useSearchResultDisplay(() => 'readLine()', t);
+      const matches = display.getContentMatches({
+        id: 'result',
+        title: 'Java IO',
+        type,
+        content: `${'Intro\r\n'.repeat(47)}<io>.READLINE();\r\nreadLine()`
+      });
+
+      expect(matches.map(({ line }) => line)).toEqual([48, 49]);
+      expect(matches[0].html).toContain(
+        '&lt;io&gt;.<span class="highlight">READLINE()</span>;'
+      );
+      expect(matches[1].html).toBe('<span class="highlight">readLine()</span>');
+      expect(matches[0].html).not.toContain('Intro');
+    }
+  );
+
+  it('keeps a match visible near the start of an excerpt for a long line', () => {
+    const display = useSearchResultDisplay(() => '插件', t);
+    const [match] = display.getContentMatches({
+      id: 'snippet',
+      title: '发布',
+      type: 'code',
+      content: `${'前'.repeat(200)} 插件包 ${'后'.repeat(200)}`
+    });
+
+    expect(match?.line).toBe(1);
+    expect(match?.html.indexOf('<span class="highlight">')).toBeLessThan(18);
+    expect(match?.html).toMatch(
+      /^….*<span class="highlight">插件<\/span>包.*…$/
+    );
+  });
+
+  it('keeps distinct occurrences on a long line without repeating nearby matches', () => {
+    const display = useSearchResultDisplay(() => 'line', t);
+    const matches = display.getContentMatches({
+      id: 'result',
+      title: 'Java IO',
+      type: 'note',
+      content: `line LINE ${' '.repeat(100)} readLine()\rfinal LINE`
+    });
+
+    expect(matches.map(({ line }) => line)).toEqual([1, 1, 2]);
+    expect(matches[0].html.match(/class="highlight"/g)).toHaveLength(2);
+    expect(matches[1].html).toContain(
+      'read<span class="highlight">Line</span>()'
+    );
+    expect(matches[2].html).toBe('final <span class="highlight">LINE</span>');
   });
 
   it('highlights each full match, regardless of case', () => {

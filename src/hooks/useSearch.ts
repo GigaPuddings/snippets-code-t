@@ -9,7 +9,8 @@ import {
   watch,
   type Ref,
   type ComputedRef,
-  computed
+  computed,
+  nextTick
 } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { ContentType, SearchEngine } from '@/types';
@@ -66,7 +67,7 @@ export interface UseSearchReturn {
   isSearching: Ref<boolean>;
   degradedSources: Ref<UniversalSearchDegradedSource[]>;
   /** 处理回车键搜索 */
-  handleEnterSearch: () => Promise<void>;
+  handleEnterSearch: (openSelected: () => Promise<void>) => Promise<void>;
   /** 清除搜索 */
   clearSearch: () => void;
   /** 切换深度检索 */
@@ -115,6 +116,8 @@ export function useSearch(options: UseSearchOptions = {}): UseSearchReturn {
   let unlistenSearchHistoryCleared: UnlistenFn | null = null;
   let isSearchActive = true;
   let searchRequestVersion = 0;
+  let activeSearch: Promise<boolean> | undefined;
+  let enterRequestVersion: number | undefined;
   const isSearching = ref(false);
   const degradedSources = ref<UniversalSearchDegradedSource[]>([]);
   let unlistenPluginContentUpdates: UnlistenFn | null = null;
@@ -129,36 +132,15 @@ export function useSearch(options: UseSearchOptions = {}): UseSearchReturn {
   const isLatestSearchRequest = (requestVersion: number): boolean =>
     isSearchActive && requestVersion === searchRequestVersion;
 
-  const openEngineShortcut = async (text: string): Promise<boolean> => {
-    if (scope === 'workspace' || !pluginStore.isEnabled('search-engines')) {
-      return false;
-    }
-
-    try {
-      const match = findSearchEngine(searchEngines.value, text, true);
-      if (!match) {
-        return false;
-      }
-
-      await openSearchEngine(match.engine, match.query);
-      searchText.value = '';
-      return true;
-    } catch (error) {
-      ErrorHandler.handle(error, {
-        type: ErrorType.UNKNOWN_ERROR,
-        operation: 'openEngineShortcut',
-        details: { text },
-        timestamp: new Date()
-      });
-      return false;
-    }
-  };
-
   /**
    * 清除搜索
    */
   const clearSearch = (): void => {
     nextSearchRequest();
+    debouncedSearch.cancel();
+    activeSearch = undefined;
+    isSearching.value = false;
+    degradedSources.value = [];
     searchText.value = '';
     searchResults.value = [];
   };
@@ -194,13 +176,9 @@ export function useSearch(options: UseSearchOptions = {}): UseSearchReturn {
     });
   };
 
-  /**
-   * 防抖搜索函数
-   */
-  const debouncedSearch = debounce(async (requestVersion: number) => {
-    if (!isLatestSearchRequest(requestVersion)) return;
-    isSearching.value = true;
-    degradedSources.value = [];
+  const performSearch = async (requestVersion: number): Promise<boolean> => {
+    if (!isLatestSearchRequest(requestVersion)) return false;
+    let workspaceSearchFailed = false;
     try {
       const text = searchText.value.trim();
       const response = await runUniversalSearch(
@@ -261,6 +239,7 @@ export function useSearch(options: UseSearchOptions = {}): UseSearchReturn {
               return;
             }
 
+            workspaceSearchFailed = true;
             ErrorHandler.handle(commandError.error, {
               type: ErrorType.API_ERROR,
               operation: 'searchMarkdown',
@@ -270,12 +249,13 @@ export function useSearch(options: UseSearchOptions = {}): UseSearchReturn {
           }
         }
       );
-      if (!isLatestSearchRequest(requestVersion)) return;
+      if (!isLatestSearchRequest(requestVersion)) return false;
 
       searchResults.value = response.items;
       degradedSources.value = response.degradedSources ?? [];
+      return !workspaceSearchFailed;
     } catch (error) {
-      if (!isLatestSearchRequest(requestVersion)) return;
+      if (!isLatestSearchRequest(requestVersion)) return false;
 
       ErrorHandler.handle(error, {
         type: ErrorType.API_ERROR,
@@ -284,20 +264,29 @@ export function useSearch(options: UseSearchOptions = {}): UseSearchReturn {
         timestamp: new Date()
       });
       searchResults.value = [];
+      return false;
     } finally {
       if (isLatestSearchRequest(requestVersion)) isSearching.value = false;
     }
-  }, debounceMs);
+  };
+
+  const startSearch = (requestVersion: number) => {
+    activeSearch = performSearch(requestVersion);
+    return activeSearch;
+  };
+  const debouncedSearch = debounce(startSearch, debounceMs);
 
   const refreshCurrentSearch = (): void => {
     const requestVersion = nextSearchRequest();
+    activeSearch = undefined;
+    degradedSources.value = [];
     if (!searchText.value.trim() && !showRecentActionsOnEmpty) {
       debouncedSearch.cancel();
       searchResults.value = [];
       isSearching.value = false;
-      degradedSources.value = [];
       return;
     }
+    isSearching.value = true;
     debouncedSearch(requestVersion);
   };
 
@@ -321,41 +310,61 @@ export function useSearch(options: UseSearchOptions = {}): UseSearchReturn {
   /**
    * 处理回车键搜索
    */
-  const handleEnterSearch = async (): Promise<void> => {
+  const handleEnterSearch = async (
+    openSelected: () => Promise<void>
+  ): Promise<void> => {
     if (scope === 'workspace') return;
+    const text = searchText.value.trim();
+    const version = searchRequestVersion;
+    if (!text || enterRequestVersion === version) return;
+    const isCurrent = () =>
+      isLatestSearchRequest(version) && text === searchText.value.trim();
+    const closeAfterOpen = async () => {
+      if (!isCurrent()) return;
+      clearSearch();
+      await invoke('show_hide_window_command', { label: 'search' });
+    };
+    enterRequestVersion = version;
     try {
-      const text = searchText.value.trim();
-      if (!text) return;
+      if (isSearching.value && !activeSearch) {
+        debouncedSearch.cancel();
+        startSearch(version);
+      }
+      const completed = await activeSearch;
+      await nextTick();
+      if (!isCurrent()) return;
 
-      if (searchResults.value.length > 0) return;
+      if (searchResults.value.length > 0) {
+        const hasOnlyDefaultSearch = searchResults.value.every(
+          (item) => item.metadata?.source === 'default-search'
+        );
+        if (
+          hasOnlyDefaultSearch &&
+          (!completed || degradedSources.value.length)
+        )
+          return;
+        await openSelected();
+        return;
+      }
+      if (!completed || degradedSources.value.length) return;
 
       // 1. 优先检查是否为 URL
       if (isURL(text)) {
         const normalizedUrl = normalizeURL(text);
         await invoke('open_url', { url: normalizedUrl });
-        await addSearchHistory('url-open');
-        searchText.value = '';
-        await invoke('show_hide_window_command', { label: 'search' });
+        void addSearchHistory('url-open');
+        await closeAfterOpen();
         return;
       }
 
-      // 2. 检查是否是搜索引擎快捷方式
-      const isEngineSearch = await openEngineShortcut(text);
-      if (isEngineSearch) return;
-
-      // 3. 使用默认搜索引擎
-      if (pluginStore.isEnabled('search-engines')) {
-        const defaultEngine = getDefaultSearchEngine(
-          pluginStore,
-          searchEngines.value
-        );
-        if (defaultEngine) {
-          // add history
-          await addSearchHistory('default-search');
-          await openSearchEngine(defaultEngine, text);
-          searchText.value = '';
-        }
-      }
+      if (!pluginStore.isEnabled('search-engines')) return;
+      const shortcut = findSearchEngine(searchEngines.value, text, true);
+      const engine =
+        shortcut?.engine ??
+        getDefaultSearchEngine(pluginStore, searchEngines.value);
+      if (!engine) return;
+      if (!shortcut) void addSearchHistory('default-search');
+      await openSearchEngine(engine, shortcut?.query ?? text, closeAfterOpen);
     } catch (error) {
       ErrorHandler.handle(error, {
         type: ErrorType.TAURI_COMMAND_ERROR,
@@ -363,6 +372,8 @@ export function useSearch(options: UseSearchOptions = {}): UseSearchReturn {
         details: { text: searchText.value },
         timestamp: new Date()
       });
+    } finally {
+      if (enterRequestVersion === version) enterRequestVersion = undefined;
     }
   };
 
@@ -373,9 +384,7 @@ export function useSearch(options: UseSearchOptions = {}): UseSearchReturn {
   });
 
   watch(deepSearchEnabled, () => {
-    if (searchText.value.trim()) {
-      debouncedSearch(nextSearchRequest());
-    }
+    if (searchText.value.trim()) refreshCurrentSearch();
   });
 
   // 合并初始化和事件监听

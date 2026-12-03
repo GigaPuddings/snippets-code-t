@@ -11,11 +11,26 @@ type ConfigRouter = Pick<Router, 'push' | 'replace'>;
 
 export const PENDING_CONFIG_CONTENT_KEY = 'pendingNavigation';
 
+export interface ContentSearchMatch {
+  from: number;
+  to: number;
+  context: string;
+}
+
+export function getContentSearchMatchContext(
+  source: string,
+  from: number,
+  to: number
+): string {
+  return source.slice(Math.max(0, from - 40), to + 40);
+}
+
 export interface PendingConfigContent {
   fragmentId: string | number;
   categoryId?: string | number;
   preview?: boolean;
   searchQuery?: string;
+  searchMatch?: ContentSearchMatch;
   timestamp: number;
 }
 

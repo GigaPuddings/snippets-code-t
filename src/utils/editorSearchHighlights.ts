@@ -1,4 +1,5 @@
-import { getSearchQuery } from '@codemirror/search';
+import { getSearchQuery, SearchQuery } from '@codemirror/search';
+import { literalSearchPattern } from './text';
 import {
   Decoration,
   ViewPlugin,
@@ -6,6 +7,20 @@ import {
   type EditorView,
   type ViewUpdate
 } from '@codemirror/view';
+
+export function createEditorSearchQuery(
+  text: string,
+  { quickSearch = false, matchCase = false } = {}
+): SearchQuery {
+  // CodeMirror's plain-text cursor normalizes Unicode. Quick search highlights
+  // a contiguous literal in the original document, including its character width.
+  return new SearchQuery({
+    search: quickSearch ? literalSearchPattern(text) : text,
+    regexp: quickSearch,
+    caseSensitive: matchCase,
+    literal: true
+  });
+}
 
 const matchMark = Decoration.mark({ class: 'cm-searchMatch' });
 const currentMatchMark = Decoration.mark({

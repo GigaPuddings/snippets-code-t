@@ -1,6 +1,6 @@
 import FileText from '~icons/lucide/file-text';
 import Folder from '~icons/lucide/folder';
-import { escapeHtml, highlightText } from '@/utils/text';
+import { escapeHtml, highlightText, literalSearchPattern } from '@/utils/text';
 import type { ComposerTranslation } from 'vue-i18n';
 import type { Component } from 'vue';
 
@@ -14,6 +14,10 @@ const TEXT_FILE_EXTENSIONS = new Set([
   'env',
   'toml'
 ]);
+const MAX_BODY_EXCERPTS = 8;
+const CONTEXT_BEFORE = 8;
+const CONTEXT_AFTER = 20;
+
 export const getRawSearchResultId = (item: ContentType): string => {
   const rawId = (item.metadata as Record<string, unknown> | null)?.raw_id;
   return String(rawId ?? item.id);
@@ -73,6 +77,56 @@ export function useSearchResultDisplay(
     item: ContentType,
     title = getDefaultTitle(item)
   ): string => getHighlightedText(item, title);
+
+  const getContentMatches = (item: ContentType) => {
+    if (item.type !== 'code' && item.type !== 'note') return [];
+    const query = searchQuery();
+    const literal = literalSearchPattern(query);
+    if (!literal) return [];
+
+    const content = item.content;
+    const excerpts: { line: number; html: string }[] = [];
+    const lineBreaks = content.matchAll(/\r\n?|\n/g);
+    let nextBreak = lineBreaks.next();
+    let line = 1;
+    let lineStart = 0;
+    let excerptEnd = 0;
+
+    for (const match of content.matchAll(new RegExp(literal, 'giu'))) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (end <= excerptEnd) continue;
+
+      while (!nextBreak.done && nextBreak.value.index < start) {
+        lineStart = nextBreak.value.index + nextBreak.value[0].length;
+        line++;
+        nextBreak = lineBreaks.next();
+      }
+      const before = Array.from(
+        content.slice(
+          Math.max(lineStart, excerptEnd, start - CONTEXT_BEFORE * 2),
+          start
+        )
+      )
+        .slice(-CONTEXT_BEFORE)
+        .join('');
+      const tail = content
+        .slice(end, end + CONTEXT_AFTER * 2)
+        .split(/\r\n?|\n/, 1)[0];
+      const after = Array.from(tail).slice(0, CONTEXT_AFTER).join('');
+      excerptEnd = end + after.length;
+      const excerpt =
+        (start - before.length > lineStart ? '…' : '') +
+        before.trimStart() +
+        match[0] +
+        after.trimEnd() +
+        (after.length < tail.length ? '…' : '');
+      excerpts.push({ line, html: highlightText(excerpt, query) });
+      // The list only paints one row of excerpts, even for very common queries.
+      if (excerpts.length === MAX_BODY_EXCERPTS) break;
+    }
+    return excerpts;
+  };
 
   const getDisplayContentHighlighted = (
     item: ContentType,
@@ -143,6 +197,7 @@ export function useSearchResultDisplay(
 
   return {
     getDisplayTitle,
+    getContentMatches,
     getDisplayContentHighlighted,
     getTypeLabel,
     getFileIconComponent

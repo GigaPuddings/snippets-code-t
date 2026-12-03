@@ -137,7 +137,7 @@
           <button
             class="preview-config-button"
             type="button"
-            @click="togglePreviewVisible"
+            @click="togglePreviewVisible()"
             :aria-label="t('searchPreview.expandPreview')"
             :title="t('searchPreview.expandPreview')"
           >
@@ -226,7 +226,9 @@
                 </span>
                 <span class="file-action-text">{{ action.label }}</span>
               </div>
-              <span class="file-action-shortcut">{{ action.shortcut }}</span>
+              <span v-if="action.shortcut" class="file-action-shortcut">
+                {{ action.shortcut }}
+              </span>
             </button>
           </div>
         </div>
@@ -245,13 +247,68 @@
             </div>
           </div>
 
+          <div class="flex shrink-0 items-center gap-1">
+            <button
+              v-if="
+                (item.type === 'code' || item.type === 'note') &&
+                canOpenInConfig
+              "
+              type="button"
+              class="ui-action ui-icon-button ui-action--muted"
+              :title="t('searchPreview.openInConfig')"
+              :aria-label="t('searchPreview.openInConfig')"
+              @mousedown.prevent
+              @click="openInConfig"
+            >
+              <Home width="15" height="15" />
+            </button>
+            <button
+              class="preview-toggle preview-toggle-expanded"
+              type="button"
+              @click="togglePreviewVisible()"
+              :aria-label="t('searchPreview.collapsePreview')"
+            >
+              <PreviewOpen width="14" height="14" />
+            </button>
+          </div>
+        </div>
+        <div
+          v-if="previewMatchCount > 1"
+          class="flex shrink-0 items-center justify-end gap-1 pb-1 text-ui-caption text-search-secondary"
+          @keydown.enter.stop
+          @keydown.space.stop
+        >
           <button
-            class="preview-toggle preview-toggle-expanded"
             type="button"
-            @click="togglePreviewVisible"
-            :aria-label="t('searchPreview.collapsePreview')"
+            class="ui-action ui-icon-button ui-icon-button--small ui-action--muted"
+            :title="t('searchPreview.previousMatch')"
+            :aria-label="t('searchPreview.previousMatch')"
+            @mousedown.prevent
+            @click="movePreviewMatch(-1)"
           >
-            <PreviewOpen width="14" height="14" />
+            <ChevronUp width="14" height="14" />
+          </button>
+          <span
+            class="tabular-nums"
+            role="status"
+            :aria-label="
+              t('searchPreview.matchStatus', {
+                current: activePreviewMatch + 1,
+                total: previewMatchCount
+              })
+            "
+          >
+            {{ activePreviewMatch + 1 }} / {{ previewMatchCount }}
+          </span>
+          <button
+            type="button"
+            class="ui-action ui-icon-button ui-icon-button--small ui-action--muted"
+            :title="t('searchPreview.nextMatch')"
+            :aria-label="t('searchPreview.nextMatch')"
+            @mousedown.prevent
+            @click="movePreviewMatch(1)"
+          >
+            <ChevronDown width="14" height="14" />
           </button>
         </div>
         <template v-if="canPreview">
@@ -282,6 +339,8 @@
             </p>
             <MarkdownPreview
               v-else
+              ref="notePreviewRef"
+              :key="item.id"
               :content="previewContent"
               :format="item.format"
               :note-file-path="noteFilePath"
@@ -296,6 +355,8 @@
             class="preview-visual preview-code-area preview-shell preview-scroll-area"
           >
             <CodeMirrorEditor
+              ref="codePreviewRef"
+              :key="item.id"
               :code="previewContent || displayContent"
               :language="snippetLanguage"
               :tags="props.item?.tags"
@@ -339,7 +400,12 @@ import LinkTwo from '~icons/lucide/link';
 import Share from '~icons/lucide/share-2';
 import FolderOpen from '~icons/lucide/folder-open';
 import Permissions from '~icons/lucide/shield-check';
+import ChevronUp from '~icons/lucide/chevron-up';
+import ChevronDown from '~icons/lucide/chevron-down';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { setSearchQuery } from '@codemirror/search';
+import { createEditorSearchQuery } from '@/utils/editorSearchHighlights';
+import { EditorView } from '@codemirror/view';
 import {
   openFileWithDefaultApp,
   openFileWithOtherWays,
@@ -349,7 +415,7 @@ import { closeWindowByLabel } from '@/utils/window-shortcuts';
 import { openSearchResultInConfig } from '../composables/openConfigContent';
 import { useI18n } from 'vue-i18n';
 import { useConfigurationStore } from '@/store';
-import { extractPlainText } from '@/utils/text';
+import { extractPlainText, literalSearchPattern } from '@/utils/text';
 import { getAllFiles, getWorkspaceRoot } from '@/api/markdown';
 import { indexWikiLinkTitles } from '@/utils/wikilink-titles';
 import modal from '@/utils/modal';
@@ -358,6 +424,11 @@ import CodeMirrorEditor from '@/components/CodeMirrorEditor/index.vue';
 import MarkdownPreview from '@/components/MarkdownPreview/index.vue';
 import { getSearchResultIcon } from '../composables/useSearchResultIcon';
 import { useSearchResultDisplay } from '../composables/useSearchResultDisplay';
+import {
+  getMarkdownPreviewSourceMatch,
+  useMarkdownPreviewMatches
+} from '../composables/useMarkdownPreviewMatches';
+import { getContentSearchMatchContext } from '@/utils/config-navigation';
 import { getPrimarySearchHistoryKey } from '@/search/ranking';
 import { CustomButton } from '@/components/UI';
 import { formatDate, formatTime } from '@/utils/time-format';
@@ -371,8 +442,9 @@ import {
 const props = defineProps<{
   item: ContentType | null;
   searchQuery?: string;
+  panelVisible?: boolean;
 }>();
-defineEmits<{ primaryAction: [item: ContentType] }>();
+const emit = defineEmits<{ primaryAction: [item: ContentType] }>();
 
 const { t, te, locale } = useI18n();
 const { getDisplayTitle } = useSearchResultDisplay(() => props.searchQuery, t);
@@ -567,7 +639,7 @@ const specialActions = computed(() => {
       icon: any;
       disabled: boolean;
       primary?: boolean;
-      run: () => Promise<void>;
+      run: () => void | Promise<void>;
     }>
   > = {
     app: [
@@ -652,12 +724,22 @@ const specialActions = computed(() => {
     ],
     code: [
       {
-        key: 'copyRaw',
-        label: t('searchPreview.copyCode'),
+        key: 'insert',
+        label: t('searchResult.insertSnippet'),
         shortcut: 'Enter',
-        icon: Copy,
+        icon: ArrowRight,
         disabled: !canCopyCodeSnippet.value,
         primary: true,
+        run: () => {
+          if (props.item) emit('primaryAction', props.item);
+        }
+      },
+      {
+        key: 'copyRaw',
+        label: t('searchPreview.copyCode'),
+        shortcut: '',
+        icon: Copy,
+        disabled: !canCopyCodeSnippet.value,
         run: copySnippet
       },
       {
@@ -672,7 +754,7 @@ const specialActions = computed(() => {
     note: [
       {
         key: 'openInConfig',
-        label: t('searchPreview.openInConfig'),
+        label: t('searchResult.openNote'),
         shortcut: 'Enter',
         icon: Home,
         disabled: !canOpenInConfig.value,
@@ -695,6 +777,85 @@ const previewContent = computed(() =>
     ? desktopPreviewText.value
     : props.item?.content || ''
 );
+const notePreviewRef = ref<InstanceType<typeof MarkdownPreview>>();
+const codePreviewRef = ref<InstanceType<typeof CodeMirrorEditor>>();
+const activePreviewMatch = ref(0);
+const previewSearchText = computed(() =>
+  isPreviewVisible.value &&
+  props.panelVisible !== false &&
+  previewContent.value &&
+  (props.item?.type === 'note' || props.item?.type === 'code')
+    ? (props.searchQuery ?? '')
+    : ''
+);
+const previewPattern = computed(() =>
+  literalSearchPattern(previewSearchText.value)
+);
+const noteMatches = useMarkdownPreviewMatches(
+  () => notePreviewRef.value?.getElement(),
+  previewPattern,
+  activePreviewMatch
+);
+const codeView = computed(() => codePreviewRef.value?.getView());
+const codeMatches = shallowRef<{ from: number; to: number }[]>([]);
+const previewMatchCount = computed(() =>
+  props.item?.type === 'note'
+    ? noteMatches.value.length
+    : codeMatches.value.length
+);
+
+watch([() => props.item?.id, previewContent, previewPattern], () => {
+  activePreviewMatch.value = 0;
+});
+
+watch(
+  [codeView, previewSearchText, previewContent],
+  ([view, text]) => {
+    if (!view || props.item?.type !== 'code' || props.panelVisible === false) {
+      codeMatches.value = [];
+      return;
+    }
+    const query = createEditorSearchQuery(text, { quickSearch: true });
+    const matches: typeof codeMatches.value = [];
+    if (query.valid) {
+      const cursor = query.getCursor(view.state);
+      for (let hit = cursor.next(); !hit.done; hit = cursor.next()) {
+        matches.push(hit.value);
+      }
+    }
+    codeMatches.value = matches;
+    const match = matches[0];
+    view.dispatch({
+      selection: { anchor: match?.from ?? 0, head: match?.to ?? 0 },
+      effects: [
+        setSearchQuery.of(query),
+        EditorView.scrollIntoView(match?.from ?? 0, {
+          y: 'center',
+          x: 'center'
+        })
+      ]
+    });
+  },
+  { flush: 'post' }
+);
+
+function movePreviewMatch(direction: number) {
+  const count = previewMatchCount.value;
+  if (count < 2) return;
+  activePreviewMatch.value =
+    (activePreviewMatch.value + direction + count) % count;
+  const match = codeMatches.value[activePreviewMatch.value];
+  if (props.item?.type === 'code' && match) {
+    codeView.value?.dispatch({
+      selection: { anchor: match.from, head: match.to },
+      effects: EditorView.scrollIntoView(match.from, {
+        y: 'center',
+        x: 'center'
+      })
+    });
+  }
+}
+
 const noteFilePath = computed(() =>
   isFilePreview.value
     ? displayPath.value
@@ -917,10 +1078,7 @@ const heroFallbackText = computed(() => {
 /**
  * 记录当前预览项的使用历史。
  *
- * 预览面板的打开动作（Enter 快捷键在 capture 阶段被拦截后直接调
- * open_app_command / open_url 等）不经过 runPrimaryAction，此前从不写
- * search_history，导致应用/书签/文件的使用次数永远统计不到，
- * 结果列表的频率排序对这几类条目完全失效。
+ * 预览面板上的专用操作不经过结果列表的 runPrimaryAction。
  */
 async function recordUsageHistory() {
   if (!props.item) return;
@@ -935,7 +1093,7 @@ async function recordUsageHistory() {
 
 async function closeAndRun(action: () => Promise<void> | void) {
   if (!props.item) return;
-  await recordUsageHistory();
+  void recordUsageHistory();
   // Closing main emits reset-search-state, so callers must capture their target first.
   await closeWindowByLabel('main');
   await action();
@@ -1012,18 +1170,52 @@ async function openInConfig() {
   if (!canOpenInConfig.value || !props.item) return;
   const item = props.item;
   const searchQuery = props.searchQuery;
+  const searchMatch = getSearchMatch(item);
 
   try {
-    await recordUsageHistory();
+    void recordUsageHistory();
     await openSearchResultInConfig({
       item,
       preview: item.type !== 'note',
       searchQuery,
+      searchMatch,
       closeSearchWindow: () => closeWindowByLabel('main')
     });
   } catch (err) {
     console.error('[搜索预览] 打开 config 失败:', err);
   }
+}
+
+function getSearchMatch(item: ContentType) {
+  if (item.id !== props.item?.id || !previewPattern.value) return;
+  if (item.type === 'note' && noteMatches.value.length) {
+    const preview = notePreviewRef.value;
+    const host = preview?.getElement();
+    if (preview && host) {
+      return getMarkdownPreviewSourceMatch(
+        host,
+        preview.renderContent,
+        item.content.replace(/\r\n?/g, '\n'),
+        previewPattern.value,
+        activePreviewMatch.value,
+        noteMatches.value.length
+      );
+    }
+  }
+  if (item.type === 'code') {
+    const match = codeMatches.value[activePreviewMatch.value];
+    const document = codeView.value?.state.doc;
+    if (match && document)
+      return {
+        ...match,
+        context: getContentSearchMatchContext(
+          document.toString(),
+          match.from,
+          match.to
+        )
+      };
+  }
+  return undefined;
 }
 
 async function openWikiLink(title: string, wiki: boolean) {
@@ -1064,42 +1256,32 @@ async function openWikiLink(title: string, wiki: boolean) {
   }
 }
 
-function togglePreviewVisible() {
-  if (!canPreview.value) return;
-  isPreviewVisible.value = !isPreviewVisible.value;
+function togglePreviewVisible(visible = !isPreviewVisible.value): boolean {
+  if (!canPreview.value || props.item?.searchAction || isQuickToolResult.value)
+    return false;
+  isPreviewVisible.value = visible;
+  return visible;
 }
 
 function handleActionShortcut(event: KeyboardEvent) {
-  if (!props.item) return;
-
-  if (event.key === 'Enter') {
-    if (!isAppOrBookmark.value && !isFilePreview.value) return;
-    event.preventDefault();
-    event.stopPropagation();
-    specialActions.value[0]?.run();
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.repeat ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    !/^F[1-3]$/.test(event.key)
+  )
     return;
-  }
-
-  if (event.key === 'F1') {
-    event.preventDefault();
-    event.stopPropagation();
-    specialActions.value[1]?.run();
-    return;
-  }
-
-  if (event.key === 'F2') {
-    event.preventDefault();
-    event.stopPropagation();
-    specialActions.value[2]?.run();
-    return;
-  }
-
-  if (event.key === 'F3') {
-    event.preventDefault();
-    event.stopPropagation();
-    specialActions.value[3]?.run();
-    return;
-  }
+  const action = specialActions.value.find(
+    ({ shortcut }) => shortcut === event.key
+  );
+  if (!action || action.disabled) return;
+  event.preventDefault();
+  event.stopPropagation();
+  void action.run();
 }
 
 watch(
@@ -1122,7 +1304,8 @@ onUnmounted(() => {
 });
 
 defineExpose({
-  togglePreview: togglePreviewVisible
+  togglePreview: togglePreviewVisible,
+  getSearchMatch
 });
 
 function getFallbackTitle(item: ContentType | null): string {
@@ -1528,6 +1711,15 @@ function formatDateText(value: unknown): string {
   .preview-note-area {
     background: var(--editor-surface-bg);
     border: 1px solid var(--search-border-color);
+
+    :deep(::highlight(quick-search-note-match)) {
+      background-color: var(--el-color-warning-light-7);
+    }
+
+    :deep(::highlight(quick-search-note-match-active)) {
+      color: var(--search-highlight-text);
+      background-color: var(--search-highlight-bg);
+    }
 
     :deep(.markdown-preview) {
       padding: 12px;

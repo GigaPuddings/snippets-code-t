@@ -16,7 +16,7 @@
       @wheel="handleWheel"
     >
       <div
-        v-for="(item, index) in pageItems"
+        v-for="({ item, matches, summary }, index) in displayedItems"
         :key="getResultKey(item)"
         class="item"
         :class="{ active: item.id === activeItemId }"
@@ -51,11 +51,26 @@
         </div>
         <div class="content">
           <div class="title" v-html="getDisplayTitle(item)"></div>
-          <p class="text">
+          <p v-if="matches.length" class="text body-matches">
+            <span
+              v-for="(match, matchIndex) in matches"
+              :key="matchIndex"
+              class="max-w-full truncate"
+            >
+              <span v-if="matchIndex === 0">{{ getTypeLabel(item) }}</span>
+              <span class="mx-1" aria-hidden="true">·</span>
+              <span>
+                {{ t('searchResult.bodyMatchLine', { line: match.line }) }}
+              </span>
+              <span class="mx-1" aria-hidden="true">·</span>
+              <span v-html="match.html"></span>
+            </span>
+          </p>
+          <p v-else class="text">
             <span>{{ getTypeLabel(item) }}</span>
-            <template v-if="getDisplayContentHighlighted(item, false)">
+            <template v-if="summary">
               <span class="mx-1">·</span>
-              <span v-html="getDisplayContentHighlighted(item, false)"></span>
+              <span v-html="summary"></span>
             </template>
           </p>
         </div>
@@ -87,22 +102,18 @@ import {
   type SearchResultPage
 } from '../composables/useSearchResultPagination';
 import { useI18n } from 'vue-i18n';
+import type { ContentSearchMatch } from '@/utils/config-navigation';
 
 const { t } = useI18n();
 const store = useConfigurationStore();
-const {
-  currentMode,
-  isSearchMode,
-  isListMode,
-  isTabMode,
-  setMode,
-  setCanSwitchToList
-} = useFocusMode();
+const { currentMode, isSearchMode, isListMode, isTabMode, setMode } =
+  useFocusMode();
 
 const props = defineProps<{
   results: ContentType[];
   searchQuery?: string;
   onClearSearch: () => void;
+  getSearchMatch?: (item: ContentType) => ContentSearchMatch | undefined;
 }>();
 
 const emit = defineEmits<{
@@ -140,13 +151,15 @@ const filteredResults = computed(() =>
 const activeItemId = computed(() => selectedItemId.value ?? store.id);
 const {
   getDisplayTitle,
+  getContentMatches,
   getDisplayContentHighlighted,
   getTypeLabel,
   getFileIconComponent
 } = useSearchResultDisplay(() => props.searchQuery, t);
-const { showHideWindow, runPrimaryAction } = useSearchResultActions({
+const { runPrimaryAction } = useSearchResultActions({
   onClearSearch: props.onClearSearch,
   getSearchQuery: () => props.searchQuery,
+  getSearchMatch: (item) => props.getSearchMatch?.(item),
   copySuccessMessage: t('searchResult.copySuccess'),
   copyFailedMessage: t('searchResult.copyFailed')
 });
@@ -160,6 +173,16 @@ const pagination = useSearchResultPagination(
   }
 );
 const { page, pageItems, ensureItemVisible } = pagination;
+const displayedItems = computed(() =>
+  pageItems.value.map((item) => {
+    const matches = getContentMatches(item);
+    return {
+      item,
+      matches,
+      summary: matches.length ? '' : getDisplayContentHighlighted(item, false)
+    };
+  })
+);
 
 watch(activeTab, (tab) => emit('tabChange', tab), { immediate: true });
 watch(page, (value) => emit('pageChange', value), { immediate: true });
@@ -182,11 +205,6 @@ watch(
     hasNavigatedResults.value = false;
     pagination.resetPage();
   }
-);
-watch(
-  () => props.results.length,
-  (length) => setCanSwitchToList(length > 0),
-  { immediate: true }
 );
 
 function changePage(direction: 1 | -1): void {
@@ -232,7 +250,6 @@ useSearchResultKeyboard({
   ensureItemVisible,
   emitSelectionChangeById,
   runPrimaryAction,
-  showHideWindow,
   backToSearch: () => emit('backToSearch'),
   primaryAction: (item) => emit('primaryAction', item),
   togglePreview: () => emit('previewToggle'),
@@ -335,6 +352,12 @@ defineExpose({
 
 .text {
   @apply mt-0.5 truncate text-ui-caption text-search-secondary;
+}
+
+.body-matches {
+  @apply flex flex-wrap content-start gap-y-1;
+
+  height: 1lh;
 }
 
 .item-actions {

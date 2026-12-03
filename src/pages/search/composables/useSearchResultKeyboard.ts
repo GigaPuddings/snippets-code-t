@@ -14,7 +14,6 @@ interface UseSearchResultKeyboardOptions {
   ensureItemVisible: (index: number) => void;
   emitSelectionChangeById: (id: string | number) => void;
   runPrimaryAction: (item: ContentType) => Promise<void>;
-  showHideWindow: () => Promise<void>;
   backToSearch: () => void;
   primaryAction: (item: ContentType) => void;
   togglePreview: () => void;
@@ -88,6 +87,7 @@ export function useSearchResultKeyboard(
         options.ensureItemVisible(nextIndex);
         break;
       case 'Enter':
+      case 'NumpadEnter':
         preventKey(event);
         if (results[index]) {
           const item = results[index];
@@ -125,6 +125,7 @@ export function useSearchResultKeyboard(
         options.backToSearch();
         break;
       case 'Enter':
+      case 'NumpadEnter':
         preventKey(event);
         if (options.filteredResults.value.length > 0) {
           options.setMode('LIST');
@@ -134,7 +135,8 @@ export function useSearchResultKeyboard(
   };
 
   const handleKeyEvent = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229)
+      return;
     if (event.repeat && ['Enter', 'NumpadEnter'].includes(event.code)) {
       preventKey(event);
       return;
@@ -150,13 +152,7 @@ export function useSearchResultKeyboard(
     }
     const target = event.target as HTMLElement | null;
     const isPreviewPanel = Boolean(target?.closest?.('.preview-panel'));
-    if (isPreviewPanel && event.code !== 'Enter') {
-      return;
-    }
-
-    if (event.code === 'Escape') {
-      preventKey(event);
-      void options.showHideWindow();
+    if (isPreviewPanel) {
       return;
     }
 
@@ -177,7 +173,7 @@ export function useSearchResultKeyboard(
         preventKey(event);
         options.setMode('TAB');
       }
-      if (event.code !== 'Enter') return;
+      return;
     }
 
     const shortcutIndex = getShortcutIndex(event);

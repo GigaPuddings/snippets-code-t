@@ -74,7 +74,10 @@ import {
 import type { Extension } from '@codemirror/state';
 import type { CreateThemeOptions } from '@uiw/codemirror-themes';
 import { SearchPanel } from '@/components/UI';
-import { editorSearchHighlights } from '@/utils/editorSearchHighlights';
+import {
+  createEditorSearchQuery,
+  editorSearchHighlights
+} from '@/utils/editorSearchHighlights';
 import { searchQueryFromSelection } from '@/utils/text';
 import { createPairedBraceEnterEdit } from '@/utils/pairedBraceEnter';
 import {
@@ -436,7 +439,7 @@ onMounted(() => {
 });
 
 // 搜索功能
-const openSearch = (text?: string) => {
+const openSearch = (text?: string, matchFrom?: number) => {
   const request = ++searchRequest;
   const view = editorViewRef.value;
   const id = props.currentFragmentId;
@@ -459,7 +462,14 @@ const openSearch = (text?: string) => {
         request !== searchRequest
       )
         return;
-      handleSearch(query, false, text !== undefined);
+      applySearch(
+        createEditorSearchQuery(query, { quickSearch: text !== undefined }),
+        text !== undefined
+      );
+      if (matchFrom !== undefined) {
+        const index = searchMatches.findIndex(({ from }) => from === matchFrom);
+        if (index >= 0) scrollToMatch(index);
+      }
     }
     searchPanelRef.value?.focus();
   });
@@ -476,21 +486,14 @@ const closeSearch = () => {
   });
 };
 
-const handleSearch = (
-  query: string,
-  matchCase: boolean,
-  jumpToFirst = true
-) => {
+const handleSearch = (text: string, matchCase: boolean) =>
+  applySearch(createEditorSearchQuery(text, { matchCase }), true);
+
+const applySearch = (query: SearchQuery, jumpToFirst: boolean) => {
   const view = editorViewRef.value;
   if (!view) return;
   view.dispatch({
-    effects: setSearchQuery.of(
-      new SearchQuery({
-        search: query,
-        caseSensitive: matchCase,
-        literal: true
-      })
-    )
+    effects: setSearchQuery.of(query)
   });
   if (jumpToFirst) scrollToMatch(0);
 };

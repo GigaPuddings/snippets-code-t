@@ -210,7 +210,10 @@ import {
 import { resolveImageFilePath } from './imagePath';
 import { copyImageToClipboard } from '@/utils/imageClipboard';
 import { renderNoteMarkdown } from '@/utils/markdown';
-import { editorSearchHighlights } from '@/utils/editorSearchHighlights';
+import {
+  createEditorSearchQuery,
+  editorSearchHighlights
+} from '@/utils/editorSearchHighlights';
 import { searchQueryFromSelection } from '@/utils/text';
 import { markdownClipboardText } from './clipboard';
 import { getWorkspaceRoot } from '@/api/markdown';
@@ -1121,7 +1124,7 @@ async function openLink(href: string, wiki: boolean) {
   const { openUrl } = await import('@tauri-apps/plugin-opener');
   await openUrl(href).catch((error) => modal.error(String(error)));
 }
-function openSearch(text?: string) {
+function openSearch(text?: string, matchFrom?: number) {
   const request = ++searchRequest;
   const editor = view;
   const id = documentId;
@@ -1143,14 +1146,20 @@ function openSearch(text?: string) {
       await nextTick();
       if (view !== editor || documentId !== id || request !== searchRequest)
         return;
-      handleSearch(query, false);
+      handleSearch(query, false, text !== undefined);
     }
     if (text !== undefined) {
-      const match = getSearchQuery(editor.state).getCursor(editor.state).next();
-      if (!match.done) {
+      const query = getSearchQuery(editor.state);
+      const match = query.getCursor(editor.state, matchFrom).next();
+      const target =
+        matchFrom === undefined ||
+        (!match.done && match.value.from === matchFrom)
+          ? match
+          : query.getCursor(editor.state).next();
+      if (!target.done) {
         const selection = EditorSelection.single(
-          match.value.from,
-          match.value.to
+          target.value.from,
+          target.value.to
         );
         editor.dispatch({
           selection,
@@ -1171,10 +1180,10 @@ function closeSearch() {
   });
   view?.focus();
 }
-function handleSearch(text: string, matchCase: boolean) {
+function handleSearch(text: string, matchCase: boolean, quickSearch = false) {
   view?.dispatch({
     effects: setSearchQuery.of(
-      new SearchQuery({ search: text, caseSensitive: matchCase, literal: true })
+      createEditorSearchQuery(text, { matchCase, quickSearch })
     )
   });
 }

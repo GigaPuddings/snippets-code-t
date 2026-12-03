@@ -33,6 +33,10 @@ export function escapeHtml(text: string): string {
   return div.innerHTML;
 }
 
+export function literalSearchPattern(query?: string): string {
+  return (query?.trim() ?? '').replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+}
+
 /**
  * 使用连续子串高亮匹配的文本
  *
@@ -41,10 +45,9 @@ export function escapeHtml(text: string): string {
  * @returns 带高亮标记的 HTML 字符串
  */
 export function highlightText(text: string, query?: string): string {
-  const keyword = query?.trim();
-  if (!text || !keyword) return escapeHtml(text);
+  const literal = literalSearchPattern(query);
+  if (!text || !literal) return escapeHtml(text);
 
-  const literal = keyword.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
   let html = '';
   let offset = 0;
   for (const match of text.matchAll(new RegExp(literal, 'giu'))) {

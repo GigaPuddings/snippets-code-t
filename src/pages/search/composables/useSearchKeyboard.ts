@@ -21,10 +21,8 @@ export interface SearchKeyboardOptions {
   isSearchMode: Ref<boolean>;
   /** 是否可以切换到列表模式 */
   canSwitchToList: Ref<boolean>;
-  /** 搜索结果数量（响应式） */
-  searchResultsLength: Ref<number>;
   /** 执行搜索的回调函数 */
-  handleEnterSearch: () => Promise<void>;
+  handleEnterSearch: (openSelected: () => Promise<void>) => Promise<void>;
 }
 
 /**
@@ -56,7 +54,6 @@ export interface SearchKeyboardReturn {
  *   resultRef,
  *   isSearchMode,
  *   canSwitchToList,
- *   searchResultsLength: searchResults.value.length,
  *   handleEnterSearch
  * });
  * ```
@@ -69,7 +66,6 @@ export function useSearchKeyboard(
     resultRef,
     isSearchMode,
     canSwitchToList,
-    searchResultsLength,
     handleEnterSearch
   } = options;
 
@@ -78,7 +74,8 @@ export function useSearchKeyboard(
    * @param e - 键盘事件
    */
   const handleKeyDown = async (e: Event): Promise<void> => {
-    if (!(e instanceof KeyboardEvent)) return;
+    if (!(e instanceof KeyboardEvent) || e.isComposing || e.keyCode === 229)
+      return;
 
     // 只在搜索框模式下处理键盘事件
     if (!isSearchMode.value) return;
@@ -93,19 +90,12 @@ export function useSearchKeyboard(
     switch (e.code) {
       case 'Enter':
       case 'NumpadEnter':
-        if (!e.isComposing) {
-          e.preventDefault();
-          e.stopPropagation();
-          if (e.repeat) break;
-
-          // 如果没有搜索结果，执行搜索
-          if (searchResultsLength.value === 0) {
-            await handleEnterSearch();
-          } else {
-            // 首条结果已经自动选中，直接执行，避免再次按 Enter。
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat)
+          await handleEnterSearch(async () => {
             await resultRef.value?.runSelectedPrimaryAction();
-          }
-        }
+          });
         break;
 
       case 'ArrowDown':
@@ -129,12 +119,19 @@ export function useSearchKeyboard(
 
       case 'ArrowLeft':
       case 'ArrowRight':
-        // 当光标在边界时，可以用左右键切换到分类标签
-        handleArrowNavigation(e, input);
+        if (
+          canSwitchToList.value &&
+          input.selectionStart === input.selectionEnd &&
+          !e.shiftKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey
+        )
+          handleArrowNavigation(e, input);
         break;
 
       case 'Tab':
-        handleTabNavigation(e, input);
+        if (canSwitchToList.value) handleTabNavigation(e, input);
         break;
     }
   };
@@ -157,7 +154,6 @@ export function useSearchKeyboard(
       (e.code === 'ArrowLeft' && atStart) ||
       (e.code === 'ArrowRight' && atEnd)
     ) {
-      // 即使没有结果也允许进入分类标签模式（用于切换分类）
       e.preventDefault();
       e.stopPropagation();
       input.blur(); // 让输入框失焦
@@ -177,11 +173,11 @@ export function useSearchKeyboard(
     e.preventDefault();
     e.stopPropagation();
     // Shift+Tab：如果有结果直接进入列表模式
-    if (e.shiftKey && canSwitchToList.value) {
+    if (e.shiftKey) {
       input.blur(); // 让输入框失焦
       resultRef.value?.enterListMode();
     } else {
-      // Tab 键：进入分类标签模式（即使没有结果也可以切换分类）
+      // Tab 键：进入分类标签模式
       input.blur(); // 让输入框失焦
       resultRef.value?.enterTabMode();
     }

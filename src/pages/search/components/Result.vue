@@ -101,6 +101,7 @@
             :results="results"
             :search-query="searchQuery"
             :on-clear-search="onClearSearch"
+            :get-search-match="getSearchMatch"
             @back-to-search="emit('backToSearch')"
             @selection-change="handleSelectionChange"
             @tab-change="handleTabChange"
@@ -118,30 +119,31 @@
             ref="inlinePreviewRef"
             :item="selectedItem"
             :search-query="searchQuery"
+            :panel-visible="previewPanelVisible"
             @primary-action="handlePrimaryAction"
           />
         </section>
       </div>
     </transition>
     <footer
-      v-if="results.length"
+      v-if="searchQuery?.trim()"
       class="search-keyboard-footer"
       @keydown.enter.stop
       @keydown.space.stop
     >
       <div class="footer-navigation-hints">
-        <span class="footer-hint">
+        <span v-if="selectedItem" class="footer-hint">
           <kbd>↑</kbd>
           <kbd>↓</kbd>
           {{ t('searchResult.select') }}
         </span>
-        <span class="footer-hint">
+        <span v-if="selectedItem" class="footer-hint">
           <kbd>↵</kbd>
-          {{ t('searchResult.open') }}
+          {{ primaryActionLabel }}
         </span>
       </div>
       <nav
-        v-if="pagination.total > 0"
+        v-if="results.length && pagination.total > 0"
         class="search-pagination"
         :aria-label="t('searchResult.pagination')"
         @keydown.enter.stop
@@ -229,6 +231,15 @@ const resultListRef = ref<InstanceType<typeof ResultList> | null>(null);
 const inlinePreviewRef = ref<InstanceType<typeof InlinePreview> | null>(null);
 const activeTab = ref<SummarizeType>('text');
 const selectedItem = ref<ContentType | null>(null);
+const primaryActionLabel = computed(() => {
+  const item = selectedItem.value;
+  if (item?.summarize === 'tool')
+    return t('searchPreview.quickTools.copyResult');
+  if (item?.type === 'code') return t('searchResult.insertSnippet');
+  if (item?.type === 'note') return t('searchResult.openNote');
+  if (item?.summarize === 'search') return t('searchResult.search');
+  return t('searchResult.open');
+});
 const previewPanelVisible = ref(false);
 const pagination = ref<SearchResultPage>({
   index: 0,
@@ -331,6 +342,11 @@ async function handlePrimaryAction(item: ContentType) {
   await resultListRef.value?.runPrimaryAction(item);
 }
 
+function getSearchMatch(item: ContentType) {
+  if (!previewPanelVisible.value || item.id !== selectedItem.value?.id) return;
+  return inlinePreviewRef.value?.getSearchMatch(item);
+}
+
 async function runSelectedPrimaryAction(): Promise<void> {
   const item = selectedItem.value;
   if (item) {
@@ -339,7 +355,10 @@ async function runSelectedPrimaryAction(): Promise<void> {
 }
 
 function handlePreviewToggle(): void {
-  inlinePreviewRef.value?.togglePreview();
+  const opened = inlinePreviewRef.value?.togglePreview(
+    previewPanelVisible.value ? undefined : true
+  );
+  if (opened && !previewPanelVisible.value) togglePreviewPanel();
 }
 
 defineExpose({
@@ -424,7 +443,7 @@ defineExpose({
 }
 
 .footer-actions {
-  @apply flex min-w-0 items-center justify-end gap-3;
+  @apply col-start-3 flex min-w-0 items-center justify-end gap-3;
 }
 
 .footer-close {

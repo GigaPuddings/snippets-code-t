@@ -51,15 +51,15 @@ const host = ref<HTMLElement>();
 const root = ref('');
 const config = ref({ ...DEFAULT_ATTACHMENT_CONFIG });
 const effectiveConfig = computed(() => props.attachmentConfig ?? config.value);
-const html = computed(() =>
+const renderContent = (content: string) =>
   renderNoteMarkdown(
     props.format === 'html'
-      ? htmlToMarkdown(props.content, createTurndownService())
-      : props.content,
+      ? htmlToMarkdown(content, createTurndownService())
+      : content,
     props.workspaceRoot ?? root.value,
     props.noteFilePath
-  )
-);
+  );
+const html = computed(() => renderContent(props.content));
 
 watch(
   [host, html, () => props.wikiLinkExists, locale],
@@ -200,7 +200,7 @@ onBeforeUnmount(() => {
     onAttachmentConfig
   );
 });
-defineExpose({ getElement: () => host.value });
+defineExpose({ getElement: () => host.value, renderContent });
 </script>
 
 <style lang="scss">

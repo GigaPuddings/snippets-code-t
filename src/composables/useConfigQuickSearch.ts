@@ -1,23 +1,35 @@
 import { readonly, ref, type Ref } from 'vue';
 import type { Router } from 'vue-router';
 import { parseSearchText } from '@/utils/searchParser';
-import { navigateConfigRoute } from '@/utils/config-navigation';
+import {
+  navigateConfigRoute,
+  type ContentSearchMatch
+} from '@/utils/config-navigation';
 
 const visible = ref(false);
-const pendingContentSearch = ref<{ path: string; text: string } | null>(null);
+interface PendingContentSearch {
+  path: string;
+  text: string;
+  match?: ContentSearchMatch;
+}
+const pendingContentSearch = ref<PendingContentSearch | null>(null);
 const contentRevealRequest = ref<{ path: string } | null>(null);
 
 export async function openConfigContentSearch(
   router: Router,
   target: { path: string; query?: Record<string, string> },
   searchQuery: string,
-  replace = false
+  {
+    replace = false,
+    literal = false,
+    match
+  }: { replace?: boolean; literal?: boolean; match?: ContentSearchMatch } = {}
 ): Promise<void> {
   await navigateConfigRoute(router, target, replace);
   if (router.currentRoute.value.path !== target.path) return;
-  const text = parseSearchText(searchQuery).text?.trim();
+  const text = literal ? searchQuery.trim() : parseSearchText(searchQuery).text;
   contentRevealRequest.value = { path: target.path };
-  pendingContentSearch.value = text ? { path: target.path, text } : null;
+  pendingContentSearch.value = text ? { path: target.path, text, match } : null;
 }
 
 export interface ConfigQuickSearchController {
@@ -25,7 +37,7 @@ export interface ConfigQuickSearchController {
   open: () => void;
   close: () => void;
   setVisible: (value: boolean) => void;
-  pendingContentSearch: Readonly<Ref<{ path: string; text: string } | null>>;
+  pendingContentSearch: Readonly<Ref<PendingContentSearch | null>>;
   contentRevealRequest: Readonly<Ref<{ path: string } | null>>;
   clearContentSearch: () => void;
 }
