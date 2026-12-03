@@ -1090,6 +1090,42 @@ fn extract_bookmarks_with_source(
     bookmarks
 }
 
+// 在背景线程中加载书签图标 (无通知版本)
+#[allow(dead_code)]
+pub fn load_bookmark_icons_async_silent(
+    bookmarks: Vec<BookmarkInfo>,
+    updated_count: std::sync::Arc<std::sync::Mutex<usize>>,
+    completion_counter: std::sync::Arc<std::sync::Mutex<usize>>,
+) {
+    let missing_urls = bookmarks
+        .iter()
+        .filter(|bookmark| bookmark.icon.is_none())
+        .map(|bookmark| bookmark.content.clone())
+        .collect::<Vec<_>>();
+    let local_icons = get_favicons_from_browser_cache(&missing_urls);
+
+    // 扫描/插件更新只使用本地浏览器数据库，不触发批量网络请求。
+    let count = icon::load_icons_generic(
+        bookmarks,
+        |bookmark| bookmark.icon.is_some(),
+        |bookmark| local_icons.get(&bookmark.content).cloned(),
+        |bookmark, icon| db::update_bookmark_icon(&bookmark.id, icon).map_err(|e| e.to_string()),
+        "书签",
+    );
+
+    // 更新计数
+    {
+        let mut counter = updated_count.lock().unwrap();
+        *counter = count;
+    }
+
+    // 标记此任务为完成
+    {
+        let mut complete = completion_counter.lock().unwrap();
+        *complete += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1140,41 +1176,5 @@ mod tests {
         assert!(sources.iter().all(|source| source.browser == "Chrome"));
         assert_eq!(sources[1].storage_path, account.to_string_lossy());
         assert_ne!(sources[0].profile_key, sources[1].profile_key);
-    }
-}
-
-// 在背景线程中加载书签图标 (无通知版本)
-#[allow(dead_code)]
-pub fn load_bookmark_icons_async_silent(
-    bookmarks: Vec<BookmarkInfo>,
-    updated_count: std::sync::Arc<std::sync::Mutex<usize>>,
-    completion_counter: std::sync::Arc<std::sync::Mutex<usize>>,
-) {
-    let missing_urls = bookmarks
-        .iter()
-        .filter(|bookmark| bookmark.icon.is_none())
-        .map(|bookmark| bookmark.content.clone())
-        .collect::<Vec<_>>();
-    let local_icons = get_favicons_from_browser_cache(&missing_urls);
-
-    // 扫描/插件更新只使用本地浏览器数据库，不触发批量网络请求。
-    let count = icon::load_icons_generic(
-        bookmarks,
-        |bookmark| bookmark.icon.is_some(),
-        |bookmark| local_icons.get(&bookmark.content).cloned(),
-        |bookmark, icon| db::update_bookmark_icon(&bookmark.id, icon).map_err(|e| e.to_string()),
-        "书签",
-    );
-
-    // 更新计数
-    {
-        let mut counter = updated_count.lock().unwrap();
-        *counter = count;
-    }
-
-    // 标记此任务为完成
-    {
-        let mut complete = completion_counter.lock().unwrap();
-        *complete += 1;
     }
 }
