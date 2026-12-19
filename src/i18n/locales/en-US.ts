@@ -403,6 +403,13 @@ export default {
       allImagesShort: 'All Images',
       openImageLocation: 'Show in Folder',
       openImageInBrowser: 'Open in External Browser',
+      downloadImage: 'Download to Local Attachments',
+      imageDownloaded: 'Image saved to note attachments',
+      imageDownloadFailed: 'Could not download or save the image',
+      imageDownloadCancelled:
+        'The note or image changed. Image save cancelled.',
+      imageDownloadedWithoutLink:
+        'Image saved. The note or image changed before the link could be replaced.',
       openImageLocationFailed:
         'Unable to show the image in its folder. Make sure the file still exists.',
       deleteImage: 'Delete Image',

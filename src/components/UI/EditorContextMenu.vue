@@ -41,6 +41,14 @@
           </ContextMenuItem>
           <div class="context-menu-divider" role="separator"></div>
         </template>
+        <ContextMenuItem
+          v-if="image.downloadable"
+          :disabled="image.downloading"
+          @click="imageAction('download')"
+        >
+          <UiDownload />
+          <span>{{ $t('settings.attachment.downloadImage') }}</span>
+        </ContextMenuItem>
         <ContextMenuItem v-if="image.remote" @click="imageAction('browser')">
           <UiExternalLink />
           <span>{{ $t('settings.attachment.openImageInBrowser') }}</span>
@@ -401,6 +409,7 @@ import UiPlus from '~icons/lucide/plus';
 import UiPilcrow from '~icons/lucide/pilcrow';
 import UiType from '~icons/lucide/type';
 import UiExternalLink from '~icons/lucide/external-link';
+import UiDownload from '~icons/lucide/download';
 import UiLink from '~icons/lucide/link';
 import { useI18n } from 'vue-i18n';
 import type { EditorMenuCommands } from './editorMenu';
@@ -411,6 +420,8 @@ interface Props {
   viewMode?: 'reading' | 'preview' | 'source';
   image?: {
     remote?: boolean;
+    downloadable?: boolean;
+    downloading?: boolean;
     scale: number;
     allImages: boolean;
     readOnly?: boolean;
@@ -431,7 +442,7 @@ const emit = defineEmits<{
   'image-scale': [scale: number];
   'image-scope-change': [allImages: boolean];
   'image-action': [
-    action: 'copy' | 'custom' | 'location' | 'browser' | 'delete'
+    action: 'copy' | 'custom' | 'location' | 'browser' | 'download' | 'delete'
   ];
 }>();
 
@@ -451,7 +462,7 @@ function selectImageScale(scale: number) {
   emit('image-scale', scale);
 }
 function imageAction(
-  action: 'copy' | 'custom' | 'location' | 'browser' | 'delete'
+  action: 'copy' | 'custom' | 'location' | 'browser' | 'download' | 'delete'
 ) {
   hide();
   emit('image-action', action);

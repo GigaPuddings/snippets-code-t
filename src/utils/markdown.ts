@@ -1,7 +1,7 @@
 import TurndownService from 'turndown';
 import { marked, Marked, type MarkedExtension, type Token } from 'marked';
 import { convertFileSrc } from '@tauri-apps/api/core';
-import { sanitizeHtml } from '@/utils/html-sanitize';
+import { sanitizeHtml, sanitizeNoteHtml } from '@/utils/html-sanitize';
 import { networkImageUrl } from './url';
 import { splitWikiLink } from './wikilink-titles';
 
@@ -635,7 +635,7 @@ marked.use(editorMarkdownOptions);
 
 function renderRemoteImage(src: string, text: string, title?: string | null) {
   const titleAttr = title ? ` title="${escapeAttribute(title)}"` : '';
-  return `<img src="${escapeAttribute(src)}" alt="${escapeAttribute(text)}" referrerpolicy="no-referrer"${titleAttr}>`;
+  return `<img src="${escapeAttribute(src)}" alt="${escapeAttribute(text)}"${titleAttr}>`;
 }
 
 // Notes render navigable wiki links. General previews and HTML conversion keep
@@ -1080,9 +1080,12 @@ export function renderNoteMarkdown(
     /<input type="checkbox"/g,
     '<input type="checkbox" disabled'
   );
-  return absolutePath
-    ? sanitizeHtml(resolvePreviewImageUrls(html, workspaceRoot, absolutePath))
-    : html;
+  if (absolutePath) {
+    return sanitizeNoteHtml(
+      resolvePreviewImageUrls(html, workspaceRoot, absolutePath)
+    );
+  }
+  return html.includes('<img') ? sanitizeNoteHtml(html) : html;
 }
 
 // HTML 转 Markdown

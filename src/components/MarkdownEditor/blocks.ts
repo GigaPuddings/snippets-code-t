@@ -184,8 +184,15 @@ function escapeAttribute(value: string) {
     .replace(/>/g, '&gt;');
 }
 
-export function imageMarkdown(path: string, alt: string, scale: number) {
-  return `<img src="${escapeAttribute(path)}" alt="${escapeAttribute(alt)}" data-image-scale="${Math.max(25, Math.min(200, Math.round(scale)))}">`;
+export function imageMarkdown(
+  path: string,
+  alt: string,
+  scale: number,
+  { title, width }: { title?: string | null; width?: string | null } = {}
+) {
+  const titleAttr = title ? ` title="${escapeAttribute(title)}"` : '';
+  const widthAttr = width && /^\d+$/.test(width) ? ` width="${width}"` : '';
+  return `<img src="${escapeAttribute(path)}" alt="${escapeAttribute(alt)}" data-image-scale="${Math.max(25, Math.min(200, Math.round(scale)))}"${titleAttr}${widthAttr}>`;
 }
 
 /** Change only the selected image; never serialize the surrounding document. */

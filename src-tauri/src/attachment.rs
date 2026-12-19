@@ -2,8 +2,10 @@ use crate::markdown::{AttachmentSettings, WorkspaceManager};
 use base64::{engine::general_purpose, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 use tauri::{command, Manager};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -71,6 +73,97 @@ pub struct AttachmentInfo {
     pub absolute_path: String,
     pub size: u64,
     pub mime_type: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAttachmentImage {
+    base64: String,
+    mime_type: String,
+}
+
+fn is_remote_image_url(url: &reqwest::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url
+            .host_str()
+            .is_some_and(|host| !matches!(host, "tauri.localhost" | "asset.localhost"))
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+async fn read_remote_attachment_image(url: reqwest::Url) -> Result<RemoteAttachmentImage, String> {
+    const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+    let client = reqwest::Client::builder()
+        .user_agent("snippets-code")
+        .referer(false)
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() < 5 && is_remote_image_url(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error("Unsupported image redirect")
+            }
+        }))
+        .build()
+        .map_err(|error| error.without_url().to_string())?;
+    let mut response = client
+        .get(url)
+        .header(reqwest::header::ACCEPT, "image/*")
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|error| error.without_url().to_string())?;
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_IMAGE_BYTES as u64)
+    {
+        return Err("Image exceeds 20 MiB".into());
+    }
+    let declared_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| error.without_url().to_string())?
+    {
+        if chunk.len() > MAX_IMAGE_BYTES - bytes.len() {
+            return Err("Image exceeds 20 MiB".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let mime_type = image::guess_format(&bytes)
+        .ok()
+        .map(|format| format.to_mime_type())
+        .or_else(|| (declared_type == "image/svg+xml").then_some("image/svg+xml"))
+        .ok_or("The response is not a supported image")?;
+    Ok(RemoteAttachmentImage {
+        base64: general_purpose::STANDARD.encode(bytes),
+        mime_type: mime_type.into(),
+    })
+}
+
+/// Fetch one image for the note editor with the same no-referrer policy as its preview.
+#[command]
+pub async fn fetch_remote_attachment_image(
+    window: tauri::Window,
+    url: String,
+) -> Result<RemoteAttachmentImage, String> {
+    if window.label() != "config" {
+        return Err("Image downloads are only available in the note editor".into());
+    }
+    let url = reqwest::Url::parse(&url).map_err(|_| "Invalid image URL")?;
+    if !is_remote_image_url(&url) {
+        return Err("Unsupported image URL".into());
+    }
+    read_remote_attachment_image(url).await
 }
 
 /// 获取工作区根目录
@@ -157,43 +250,39 @@ fn generate_filename(format: &str, original_name: &str) -> Result<String, String
     }
 }
 
-/// 处理重复文件名
-fn handle_duplicate_filename(dir: &Path, filename: &str) -> Result<String, String> {
-    let path = dir.join(filename);
-
-    if !path.exists() {
-        return Ok(filename.to_string());
-    }
-
-    // 文件已存在，添加序号
-    let stem = Path::new(filename)
+/// Reserve the filename when writing, since a paste and a download can choose
+/// the same timestamp.
+fn write_attachment(dir: &Path, filename: &str, bytes: &[u8]) -> Result<String, String> {
+    let name = Path::new(filename);
+    let stem = name
         .file_stem()
         .and_then(|s| s.to_str())
         .ok_or("Invalid filename")?;
-
-    let extension = Path::new(filename)
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-
-    let mut counter = 1;
-    loop {
-        let new_name = if extension.is_empty() {
-            format!("{}-{}", stem, counter)
-        } else {
-            format!("{}-{}.{}", stem, counter, extension)
+    let extension = name.extension().and_then(|s| s.to_str()).unwrap_or("");
+    for counter in 0..=1000 {
+        let candidate = match (counter, extension) {
+            (0, _) => filename.to_string(),
+            (_, "") => format!("{stem}-{counter}"),
+            _ => format!("{stem}-{counter}.{extension}"),
         };
-
-        let new_path = dir.join(&new_name);
-        if !new_path.exists() {
-            return Ok(new_name);
+        let path = dir.join(&candidate);
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Failed to create attachment: {error}")),
+        };
+        if let Err(error) = file.write_all(bytes) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(format!("Failed to write attachment: {error}"));
         }
-
-        counter += 1;
-        if counter > 1000 {
-            return Err("Too many duplicate files".to_string());
-        }
+        return Ok(candidate);
     }
+    Err("Too many duplicate files".into())
 }
 
 /// 计算相对路径
@@ -278,16 +367,12 @@ fn save_image_attachment_in_workspace(
     // 6. 生成文件名
     let generated_name = generate_filename(&config.filename_format, &original_name)?;
 
-    // 7. 处理重复文件名
-    let final_name = handle_duplicate_filename(&attachment_dir, &generated_name)?;
-
-    // 8. 解码 Base64 并保存文件
+    // 解码 Base64 并为附件分配唯一文件名
     let image_bytes = general_purpose::STANDARD
         .decode(image_data)
         .map_err(|e| format!("Failed to decode base64: {}", e))?;
-
+    let final_name = write_attachment(&attachment_dir, &generated_name, &image_bytes)?;
     let file_path = attachment_dir.join(&final_name);
-    fs::write(&file_path, &image_bytes).map_err(|e| format!("Failed to write file: {}", e))?;
 
     // 9. 计算相对路径
     let relative_path = calculate_relative_path(note_file_path, &file_path, workspace_root)?;
@@ -1018,4 +1103,90 @@ pub(crate) fn sync_attachments_for_renamed_files_in_workspace(
     }
 
     Ok(synced_count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn network_image_redirect_does_not_send_a_referrer() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/redirect", listener.local_addr().unwrap());
+        let image = include_bytes!("../../src/assets/128x128.png");
+        let server = std::thread::spawn(move || {
+            for route in ["/redirect", "/image"] {
+                let (mut connection, _) = listener.accept().unwrap();
+                connection
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut headers = BufReader::new(&connection).lines();
+                assert!(headers
+                    .next()
+                    .unwrap()
+                    .unwrap()
+                    .starts_with(&format!("GET {route} ")));
+                let mut has_user_agent = false;
+                for line in headers {
+                    let line = line.unwrap();
+                    if line.is_empty() {
+                        break;
+                    }
+                    let line = line.to_ascii_lowercase();
+                    assert!(!line.starts_with("referer:"));
+                    has_user_agent |= line == "user-agent: snippets-code";
+                }
+                assert!(has_user_agent);
+                if route == "/redirect" {
+                    write!(
+                        connection,
+                        "HTTP/1.1 302 Found\r\nLocation: /image\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                } else {
+                    write!(
+                        connection,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        image.len()
+                    )
+                    .unwrap();
+                    connection.write_all(image).unwrap();
+                }
+            }
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let downloaded = runtime
+            .block_on(read_remote_attachment_image(url.parse().unwrap()))
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(downloaded.mime_type, "image/png");
+        assert_eq!(
+            general_purpose::STANDARD.decode(downloaded.base64).unwrap(),
+            image
+        );
+    }
+
+    #[test]
+    fn attachment_name_collision_keeps_both_files() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| write_attachment(&dir, "Pasted image.png", b"first"));
+            let second = write_attachment(&dir, "Pasted image.png", b"second");
+            (first.join().unwrap().unwrap(), second.unwrap())
+        });
+        assert_ne!(first, second);
+        assert_eq!(fs::read(dir.join(&first)).unwrap(), b"first");
+        assert_eq!(fs::read(dir.join(&second)).unwrap(), b"second");
+        fs::remove_file(dir.join(first)).unwrap();
+        fs::remove_file(dir.join(second)).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 }

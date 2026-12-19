@@ -99,6 +99,12 @@
         imageMenu
           ? {
               remote: !!imageUrl,
+              downloadable:
+                imageHasTarget &&
+                !!imageUrl &&
+                !!currentFragmentId &&
+                !disabled,
+              downloading: !!pendingImageDownload,
               scale: imageScale,
               allImages,
               readOnly: disabled || viewMode === 'reading'
@@ -210,7 +216,7 @@ import {
 } from './scrollAnchors';
 import { resolveImageFilePath } from './imagePath';
 import { networkImageUrl } from '@/utils/url';
-import { copyImageToClipboard } from '@/utils/imageClipboard';
+import { copyImageToClipboard, imagePng } from '@/utils/imageClipboard';
 import { renderNoteMarkdown } from '@/utils/markdown';
 import {
   createEditorSearchQuery,
@@ -392,8 +398,14 @@ const tableToolbarInfo = computed(() => {
 });
 const imageDialog = ref(false);
 const imageMenu = ref(false);
-let imageCopySource = '';
+const imageHasTarget = ref(false);
+let menuImage: HTMLImageElement | null = null;
 const imageUrl = ref<string | null>(null);
+type ImageDownload = {
+  documentId: string;
+  target: PreviewTarget | null;
+};
+const pendingImageDownload = shallowRef<ImageDownload>();
 const imageScale = ref(100);
 const allImages = ref(false);
 const codeLanguageDialog = ref(false);
@@ -447,6 +459,7 @@ function openImage(target: PreviewTarget, event: MouseEvent) {
   const image = (event.currentTarget as Element).querySelector('img');
   setImageSource(image);
   dialogTarget = { ...target, documentId, revision };
+  imageHasTarget.value = true;
   imageScale.value =
     Number(/data-image-scale=["'](\d+)/.exec(target.source)?.[1]) ||
     attachmentConfig.value.defaultImageScalePercent;
@@ -455,15 +468,42 @@ function openImage(target: PreviewTarget, event: MouseEvent) {
   contextMenu.value?.show(event);
 }
 function setImageSource(image: HTMLImageElement | null) {
-  imageCopySource = image?.currentSrc || image?.src || '';
+  menuImage = image;
   imageUrl.value = networkImageUrl(image?.getAttribute('src'));
 }
+
+function readingImageTarget(
+  image: HTMLImageElement,
+  url: string
+): PreviewTarget | undefined {
+  if (!view || !readingHost.value) return;
+  const tree = ensureSyntaxTree(view.state, view.state.doc.length, 80);
+  if (!tree) return;
+  const hasUrl = (element: Element | null) =>
+    networkImageUrl(element?.getAttribute('src')) === url;
+  const displayed = Array.from(
+    readingHost.value.querySelectorAll('img')
+  ).filter(hasUrl);
+  // Pair occurrences in document order. If a rendered image has no matching
+  // editable range, leave those links alone instead of changing the wrong one.
+  const template = document.createElement('template');
+  const targets = previewTargets(view.state, tree).filter((target) => {
+    if (target.kind !== 'image') return false;
+    template.innerHTML = renderNoteMarkdown(target.source, '', '');
+    return hasUrl(template.content.querySelector('img'));
+  });
+  const index = displayed.indexOf(image);
+  return displayed.length === targets.length ? targets[index] : undefined;
+}
+
 function openReadingImageMenu(event: MouseEvent) {
   const image = (event.target as Element).closest('img');
   if (!image) return;
   setImageSource(image);
   imageMenu.value = true;
-  dialogTarget = null;
+  const target = imageUrl.value && readingImageTarget(image, imageUrl.value);
+  dialogTarget = target ? { ...target, documentId, revision } : null;
+  imageHasTarget.value = !!dialogTarget;
   contextMenu.value?.show(event);
 }
 function previewExtension(): Extension {
@@ -759,6 +799,17 @@ function extensions(): Extension[] {
         imageDialog.value = false;
         for (const upload of pendingUploads)
           upload.position = update.changes.mapPos(upload.position, 1);
+        const download = pendingImageDownload.value;
+        if (download?.target) {
+          const target = download.target;
+          download.target = update.changes.touchesRange(target.from, target.to)
+            ? null
+            : {
+                ...target,
+                from: update.changes.mapPos(target.from, 1),
+                to: update.changes.mapPos(target.to, -1)
+              };
+        }
         revision++;
         source.value = update.state.sliceDoc();
         emit('update:content', source.value);
@@ -874,6 +925,7 @@ function loadDocument(content: string, id: string) {
   revision++;
   source.value = content;
   pendingUploads.clear();
+  pendingImageDownload.value = undefined;
   imageDialog.value = false;
   imageMenu.value = false;
   contextMenu.value?.hide();
@@ -1530,22 +1582,102 @@ function validateImageScale(value: string) {
     : { valid: false, message: t('settings.attachment.imageScaleRange') };
 }
 function handleImageAction(
-  action: 'copy' | 'custom' | 'location' | 'browser' | 'delete'
+  action: 'copy' | 'custom' | 'location' | 'browser' | 'download' | 'delete'
 ) {
   if (action === 'browser') {
     if (imageUrl.value) void openLink(imageUrl.value, false);
     return;
   }
   if (action === 'copy') {
-    void copyImageToClipboard(imageCopySource)
+    void copyImageToClipboard(menuImage?.currentSrc || menuImage?.src || '')
       .then(() => modal.success(t('content.copySuccess')))
       .catch(() => modal.error(t('content.copyFailed')));
     return;
   }
   if (!targetIsCurrent()) return;
-  if (action === 'custom') imageDialog.value = true;
+  if (action === 'download') void downloadImage();
+  else if (action === 'custom') imageDialog.value = true;
   else if (action === 'location') void openImageLocation();
   else deleteImage();
+}
+
+async function downloadImage() {
+  const url = imageUrl.value;
+  const image = menuImage;
+  if (
+    !view ||
+    props.disabled ||
+    !documentId ||
+    !targetIsCurrent() ||
+    !dialogTarget ||
+    !url ||
+    !image ||
+    pendingImageDownload.value
+  )
+    return;
+  const alt = networkImageUrl(image.alt) === url ? '' : image.alt;
+  const scale =
+    Number(image.dataset.imageScale) ||
+    attachmentConfig.value.defaultImageScalePercent;
+  const title = image.getAttribute('title');
+  const width = image.getAttribute('width');
+  const request: ImageDownload = { documentId, target: dialogTarget };
+  pendingImageDownload.value = request;
+
+  function currentTarget() {
+    const target = request.target;
+    if (
+      disposed ||
+      !view ||
+      props.disabled ||
+      documentId !== request.documentId ||
+      pendingImageDownload.value !== request ||
+      !target ||
+      view.state.sliceDoc(target.from, target.to) !== target.source
+    )
+      return;
+    return { view, target };
+  }
+
+  try {
+    const png = await imagePng(url);
+    if (!currentTarget()) {
+      if (!disposed)
+        modal.warning(t('settings.attachment.imageDownloadCancelled'));
+      return;
+    }
+    const attachment = await uploadImage(
+      new File([png], 'image.png', { type: 'image/png' }),
+      request.documentId
+    );
+    const current = currentTarget();
+    if (!current) {
+      if (!disposed)
+        modal.warning(t('settings.attachment.imageDownloadedWithoutLink'));
+      return;
+    }
+    current.view.dispatch({
+      changes: {
+        from: current.target.from,
+        to: current.target.to,
+        insert: imageMarkdown(attachment.relativePath, alt, scale, {
+          title,
+          width
+        })
+      },
+      annotations: isolateHistory.of('full'),
+      userEvent: 'input'
+    });
+    modal.success(t('settings.attachment.imageDownloaded'));
+  } catch (error) {
+    if (!disposed)
+      modal.error(
+        `${t('settings.attachment.imageDownloadFailed')} (${String(error)})`
+      );
+  } finally {
+    if (pendingImageDownload.value === request)
+      pendingImageDownload.value = undefined;
+  }
 }
 function applyImageScale(scale: number) {
   if (

@@ -13,7 +13,7 @@ import {
   type DecorationSet
 } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
-import type { SyntaxNode } from '@lezer/common';
+import type { SyntaxNode, Tree } from '@lezer/common';
 import { isNetworkImageLink } from '@/utils/url';
 import { renderNoteMarkdown } from '@/utils/markdown';
 import { configurePreviewImage } from '@/components/MarkdownPreview/rendering';
@@ -183,9 +183,12 @@ function isImageLink(state: EditorState, node: SyntaxNode) {
   );
 }
 
-export function previewTargets(state: EditorState): PreviewTarget[] {
+export function previewTargets(
+  state: EditorState,
+  tree: Tree = syntaxTree(state)
+): PreviewTarget[] {
   const targets: PreviewTarget[] = [];
-  syntaxTree(state).iterate({
+  tree.iterate({
     enter(node) {
       const source = state.doc.sliceString(node.from, node.to);
       if (node.name === 'Table') {

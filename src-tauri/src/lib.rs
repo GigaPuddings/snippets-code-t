@@ -788,6 +788,7 @@ pub fn run() {
             markdown::get_all_file_titles,              // 获取所有文件标题
             markdown::find_files_with_wikilink,         // 查找包含 wikilink 的文件
             // 附件管理命令
+            attachment::fetch_remote_attachment_image, // 读取网络图片附件
             attachment::save_image_attachment,          // 保存图片附件
             attachment::get_attachment_config,          // 获取附件配置
             attachment::update_attachment_config,       // 更新附件配置
