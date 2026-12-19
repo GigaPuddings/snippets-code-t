@@ -2,6 +2,7 @@ import TurndownService from 'turndown';
 import { marked, Marked, type MarkedExtension, type Token } from 'marked';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { sanitizeHtml } from '@/utils/html-sanitize';
+import { networkImageUrl } from './url';
 import { splitWikiLink } from './wikilink-titles';
 
 // marked 解析前使用的内部兼容标记。源码模式不再展示该 HTML；用户可见的
@@ -506,9 +507,11 @@ function renderUnparsedLabelStrong(html: string): string {
     /<(p|li|h[1-6]|blockquote|td|th)>([\s\S]*?)<\/\1>/g,
     (_match, tag: string, content: string) => {
       const fixedContent = content
-        .split(/(<pre\b[^>]*>[\s\S]*?<\/pre>|<code\b[^>]*>[\s\S]*?<\/code>)/gi)
+        .split(
+          /(<pre\b[^>]*>[\s\S]*?<\/pre>|<code\b[^>]*>[\s\S]*?<\/code>|<[^>]+>)/gi
+        )
         .map((part) =>
-          /^<(?:pre|code)\b/i.test(part)
+          part.startsWith('<')
             ? part
             : part
                 .replace(
@@ -630,6 +633,11 @@ const editorMarkdownOptions: MarkedExtension = {
 };
 marked.use(editorMarkdownOptions);
 
+function renderRemoteImage(src: string, text: string, title?: string | null) {
+  const titleAttr = title ? ` title="${escapeAttribute(title)}"` : '';
+  return `<img src="${escapeAttribute(src)}" alt="${escapeAttribute(text)}" referrerpolicy="no-referrer"${titleAttr}>`;
+}
+
 // Notes render navigable wiki links. General previews and HTML conversion keep
 // the literal syntax, so they use a separate parser.
 const noteMarkdownParser = new Marked(
@@ -641,6 +649,18 @@ const noteMarkdownParser = new Marked(
     )
   },
   {
+    renderer: {
+      link(token) {
+        const src = networkImageUrl(token.href, true);
+        if (!src || token.tokens.some((child) => child.type === 'image'))
+          return false;
+        return `<a href="${escapeAttribute(src)}">${renderRemoteImage(src, token.text, token.title)}</a>`;
+      },
+      image(token) {
+        const src = networkImageUrl(token.href);
+        return src ? renderRemoteImage(src, token.text, token.title) : false;
+      }
+    },
     extensions: [
       {
         ...wikilinkExtension,
@@ -988,13 +1008,11 @@ export function resolvePreviewImageUrls(
   const isAbsoluteUrl = (src: string): boolean => {
     const s = src.trim();
     return (
-      s.startsWith('http://') ||
-      s.startsWith('https://') ||
+      /^https?:\/\//i.test(s) ||
       s.startsWith('blob:') ||
       s.startsWith('data:') ||
       s.startsWith('file://') ||
       s.startsWith('markdown:') ||
-      /^https?:\/\/asset\.localhost\//.test(s) ||
       /^[a-zA-Z]:[\\/]/.test(s) ||
       s.startsWith('/')
     );

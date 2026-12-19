@@ -402,6 +402,7 @@ export default {
       allImages: 'All {count} Images',
       allImagesShort: 'All Images',
       openImageLocation: 'Show in Folder',
+      openImageInBrowser: 'Open in External Browser',
       openImageLocationFailed:
         'Unable to show the image in its folder. Make sure the file still exists.',
       deleteImage: 'Delete Image',

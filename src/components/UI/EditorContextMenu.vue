@@ -40,12 +40,21 @@
             <UiCheck v-if="image.allImages" class="context-menu-check" />
           </ContextMenuItem>
           <div class="context-menu-divider" role="separator"></div>
-          <ContextMenuItem @click="imageAction('location')">
-            <UiFolderOpen />
-            <span>
-              {{ $t('settings.attachment.openImageLocation') }}
-            </span>
-          </ContextMenuItem>
+        </template>
+        <ContextMenuItem v-if="image.remote" @click="imageAction('browser')">
+          <UiExternalLink />
+          <span>{{ $t('settings.attachment.openImageInBrowser') }}</span>
+        </ContextMenuItem>
+        <ContextMenuItem
+          v-else-if="!image.readOnly"
+          @click="imageAction('location')"
+        >
+          <UiFolderOpen />
+          <span>
+            {{ $t('settings.attachment.openImageLocation') }}
+          </span>
+        </ContextMenuItem>
+        <template v-if="!image.readOnly">
           <ContextMenuItem danger @click="imageAction('delete')">
             <UiTrash />
             <span>
@@ -400,7 +409,12 @@ interface Props {
   commands: EditorMenuCommands;
   isActive?: (name: string, attrs?: Record<string, unknown>) => boolean;
   viewMode?: 'reading' | 'preview' | 'source';
-  image?: { scale: number; allImages: boolean; readOnly?: boolean };
+  image?: {
+    remote?: boolean;
+    scale: number;
+    allImages: boolean;
+    readOnly?: boolean;
+  };
 }
 
 defineOptions({
@@ -416,7 +430,9 @@ const emit = defineEmits<{
   'request-insert-table': [];
   'image-scale': [scale: number];
   'image-scope-change': [allImages: boolean];
-  'image-action': [action: 'copy' | 'custom' | 'location' | 'delete'];
+  'image-action': [
+    action: 'copy' | 'custom' | 'location' | 'browser' | 'delete'
+  ];
 }>();
 
 const { t: $t } = useI18n();
@@ -434,7 +450,9 @@ function selectImageScale(scale: number) {
   hide();
   emit('image-scale', scale);
 }
-function imageAction(action: 'copy' | 'custom' | 'location' | 'delete') {
+function imageAction(
+  action: 'copy' | 'custom' | 'location' | 'browser' | 'delete'
+) {
   hide();
   emit('image-action', action);
 }

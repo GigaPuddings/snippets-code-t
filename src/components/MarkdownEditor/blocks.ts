@@ -1,5 +1,6 @@
 import { parser, GFM } from '@lezer/markdown';
 import { Marked } from 'marked';
+import { isNetworkImageLink } from '@/utils/url';
 
 const tableParser = parser.configure(GFM);
 // Range edits need standard image tokens, independent of preview extensions.
@@ -213,8 +214,12 @@ export function scaleImageSource(source: string, scale: number): string {
   }
   const image = imageParser.lexer(source)[0];
   if (image?.type !== 'paragraph') return source;
-  const token = image.tokens?.find((token) => token.type === 'image');
-  if (token?.type !== 'image') return source;
+  const token = image.tokens?.find(
+    (token) =>
+      token.type === 'image' ||
+      (token.type === 'link' && isNetworkImageLink(token.href))
+  );
+  if (token?.type !== 'image' && token?.type !== 'link') return source;
   const imageHtml = imageMarkdown(
     token.href.replace(/\|\d+$/, ''),
     token.text,

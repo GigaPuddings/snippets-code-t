@@ -95,6 +95,25 @@ function previewMarkers(content: string) {
 }
 
 describe('Markdown source document', () => {
+  it('previews remote image links without duplicating nested images or treating ordinary links as images', () => {
+    const sources = [
+      '[图](https://example.org/a.png?x=1)',
+      'https://example.org/b.jpg',
+      '<https://example.org/c.gif>',
+      '![图](https://example.org/image?id=2)'
+    ];
+    const state = createDocumentState(
+      [
+        ...sources,
+        '[网站](https://example.org/)',
+        '`https://example.org/code.jpg`'
+      ].join('\n\n'),
+      [livePreview(options)]
+    );
+    expect(previewTargets(state).map((target) => target.source)).toEqual(
+      sources
+    );
+  });
   it('recognizes the editable wiki link without consuming adjacent Markdown', () => {
     const source = '**说明 [[集合旧名]] 尾部**';
     const head = source.indexOf('旧名');

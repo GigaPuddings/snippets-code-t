@@ -382,6 +382,7 @@ export default {
       allImages: '本笔记全部 {count} 张',
       allImagesShort: '全部图片',
       openImageLocation: '打开文件位置',
+      openImageInBrowser: '外部浏览器打开',
       openImageLocationFailed: '无法打开图片文件位置，请确认图片文件仍然存在',
       deleteImage: '删除图片',
       formatObsidian: '经典风格 (Pasted image 20240228010203)',

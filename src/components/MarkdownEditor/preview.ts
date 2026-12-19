@@ -14,6 +14,7 @@ import {
 } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
+import { isNetworkImageLink } from '@/utils/url';
 import { renderNoteMarkdown } from '@/utils/markdown';
 import { configurePreviewImage } from '@/components/MarkdownPreview/rendering';
 import { TableWidget, tableSearchHighlights } from './table';
@@ -164,6 +165,24 @@ const previewHasFocus = StateField.define<boolean>({
   }
 });
 
+function isImageLink(state: EditorState, node: SyntaxNode) {
+  if (node.name === 'Link' || node.name === 'Autolink') {
+    if (node.getChild('Image')) return false;
+    const url = node.getChild('URL');
+    return (
+      !!url &&
+      isNetworkImageLink(
+        state.doc.sliceString(url.from, url.to).replace(/^<|>$/g, '')
+      )
+    );
+  }
+  return (
+    node.name === 'URL' &&
+    node.parent?.name === 'Paragraph' &&
+    isNetworkImageLink(state.doc.sliceString(node.from, node.to))
+  );
+}
+
 export function previewTargets(state: EditorState): PreviewTarget[] {
   const targets: PreviewTarget[] = [];
   syntaxTree(state).iterate({
@@ -174,6 +193,7 @@ export function previewTargets(state: EditorState): PreviewTarget[] {
       }
       if (
         node.name === 'Image' ||
+        isImageLink(state, node.node) ||
         (['HTMLBlock', 'HTMLTag'].includes(node.name) &&
           /^<img\b[^>]*>\s*$/i.test(source))
       ) {
@@ -265,7 +285,17 @@ class ImageWidget extends WidgetType {
       });
       view.focus();
     };
-    content.addEventListener('click', reveal);
+    content.addEventListener('click', (event) => {
+      const link = (event.target as Element).closest('a');
+      if (link) {
+        event.preventDefault();
+        if (event.ctrlKey || event.metaKey) {
+          this.options.onLink(link.href, false);
+          return;
+        }
+      }
+      reveal();
+    });
     content.addEventListener('keydown', (event) => {
       if ((event as KeyboardEvent).key === 'Enter') reveal();
     });
@@ -422,6 +452,7 @@ export function livePreview(options: PreviewOptions): Extension {
         if (
           name === 'Table' ||
           name === 'Image' ||
+          isImageLink(state, node) ||
           (['HTMLBlock', 'HTMLTag'].includes(name) &&
             /^<img\b[^>]*>\s*$/i.test(source))
         ) {

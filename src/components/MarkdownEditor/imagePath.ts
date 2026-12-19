@@ -1,3 +1,5 @@
+import { networkImageUrl } from '@/utils/url';
+
 const WINDOWS_ABSOLUTE_PATH = /^[a-zA-Z]:[\\/]/;
 const WINDOWS_DRIVE_URL_PATH = /^\/[a-zA-Z]:[\\/]/;
 
@@ -55,6 +57,8 @@ export function resolveImageFilePath(
 ): string | null {
   const renderedPath = localPathFromImageSrc(renderedSrc);
   if (renderedPath) return renderedPath;
+  if (networkImageUrl(renderedSrc) || networkImageUrl(originalPath))
+    return null;
 
   const decodedOriginalPath = decodePath(originalPath?.trim() || '');
   if (!decodedOriginalPath) return null;

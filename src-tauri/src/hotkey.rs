@@ -5,8 +5,51 @@ use crate::window::{hotkey_config, hotkey_search_wrapper};
 use crate::APP;
 use log::{info, warn};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::AppHandle;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
+
+static RETURN_TAB_REQUESTED: AtomicBool = AtomicBool::new(false);
+static RETURN_TAB_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+/// Tab belongs to the webview while search is focused. Never replace a shortcut
+/// the user already registered, or unregister one that superseded ours.
+pub(crate) fn request_search_return_tab(enabled: bool) {
+    if RETURN_TAB_REQUESTED.swap(enabled, Ordering::AcqRel) == enabled {
+        return;
+    }
+
+    // The shortcut plugin holds its handlers lock during dispatch. Reconcile on
+    // a later main-loop turn, using the latest focus state for rapid transitions.
+    tauri::async_runtime::spawn(async {
+        let Some(app) = APP.get() else { return };
+        let _ = app.run_on_main_thread(move || {
+            let manager = app.global_shortcut();
+            let tab = Shortcut::new(None, Code::Tab);
+            if !RETURN_TAB_REQUESTED.load(Ordering::Acquire) {
+                if RETURN_TAB_REGISTERED.swap(false, Ordering::AcqRel) {
+                    if let Err(error) = manager.unregister(tab) {
+                        RETURN_TAB_REGISTERED.store(true, Ordering::Release);
+                        warn!("释放搜索返回键失败: {error}");
+                    }
+                }
+            } else if !manager.is_registered(tab) {
+                match manager.on_shortcut(tab, |_, _, event| {
+                    if event.state == ShortcutState::Pressed
+                        && RETURN_TAB_REQUESTED.load(Ordering::Acquire)
+                    {
+                        tauri::async_runtime::spawn(async {
+                            crate::window::return_to_search();
+                        });
+                    }
+                }) {
+                    Ok(()) => RETURN_TAB_REGISTERED.store(true, Ordering::Release),
+                    Err(error) => warn!("无法临时注册搜索返回键: {error}"),
+                }
+            }
+        });
+    });
+}
 
 struct HotkeySpec {
     name: &'static str,
@@ -81,6 +124,10 @@ where
             manager
                 .unregister(shortcut)
                 .map_err(|e| format!("快捷键 '{}' 重新注册前取消失败: {}", hotkey, e))?;
+        }
+
+        if shortcut == Shortcut::new(None, Code::Tab) {
+            RETURN_TAB_REGISTERED.store(false, Ordering::Release);
         }
 
         // 注册新的快捷键
@@ -211,6 +258,7 @@ pub fn refresh_imported_shortcuts(
         warnings.push(format!("清理旧快捷键失败: {}", error));
     }
 
+    RETURN_TAB_REGISTERED.store(false, Ordering::Release);
     for spec in HOTKEY_SPECS {
         if let Err(error) = register(app_handle, spec.name, spec.handler, "") {
             warnings.push(format!(

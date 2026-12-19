@@ -98,6 +98,7 @@
       :image="
         imageMenu
           ? {
+              remote: !!imageUrl,
               scale: imageScale,
               allImages,
               readOnly: disabled || viewMode === 'reading'
@@ -208,6 +209,7 @@ import {
   type ScrollLayout
 } from './scrollAnchors';
 import { resolveImageFilePath } from './imagePath';
+import { networkImageUrl } from '@/utils/url';
 import { copyImageToClipboard } from '@/utils/imageClipboard';
 import { renderNoteMarkdown } from '@/utils/markdown';
 import {
@@ -391,6 +393,7 @@ const tableToolbarInfo = computed(() => {
 const imageDialog = ref(false);
 const imageMenu = ref(false);
 let imageCopySource = '';
+const imageUrl = ref<string | null>(null);
 const imageScale = ref(100);
 const allImages = ref(false);
 const codeLanguageDialog = ref(false);
@@ -442,7 +445,7 @@ let dialogTarget:
 function openImage(target: PreviewTarget, event: MouseEvent) {
   if (!view) return;
   const image = (event.currentTarget as Element).querySelector('img');
-  imageCopySource = image?.currentSrc || image?.src || '';
+  setImageSource(image);
   dialogTarget = { ...target, documentId, revision };
   imageScale.value =
     Number(/data-image-scale=["'](\d+)/.exec(target.source)?.[1]) ||
@@ -451,10 +454,14 @@ function openImage(target: PreviewTarget, event: MouseEvent) {
   imageMenu.value = true;
   contextMenu.value?.show(event);
 }
+function setImageSource(image: HTMLImageElement | null) {
+  imageCopySource = image?.currentSrc || image?.src || '';
+  imageUrl.value = networkImageUrl(image?.getAttribute('src'));
+}
 function openReadingImageMenu(event: MouseEvent) {
   const image = (event.target as Element).closest('img');
   if (!image) return;
-  imageCopySource = image.currentSrc || image.src;
+  setImageSource(image);
   imageMenu.value = true;
   dialogTarget = null;
   contextMenu.value?.show(event);
@@ -1522,7 +1529,13 @@ function validateImageScale(value: string) {
     ? { valid: true }
     : { valid: false, message: t('settings.attachment.imageScaleRange') };
 }
-function handleImageAction(action: 'copy' | 'custom' | 'location' | 'delete') {
+function handleImageAction(
+  action: 'copy' | 'custom' | 'location' | 'browser' | 'delete'
+) {
+  if (action === 'browser') {
+    if (imageUrl.value) void openLink(imageUrl.value, false);
+    return;
+  }
   if (action === 'copy') {
     void copyImageToClipboard(imageCopySource)
       .then(() => modal.success(t('content.copySuccess')))

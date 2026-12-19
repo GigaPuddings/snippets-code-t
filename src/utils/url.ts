@@ -40,3 +40,33 @@ export function normalizeURL(text: string): string {
   // 添加 https:// 前缀
   return `https://${trimmed}`;
 }
+
+/** Only an explicit network source can be opened in an external browser. */
+export function networkImageUrl(
+  src?: string | null,
+  requireImageExtension = false
+): string | null {
+  const value = src?.trim();
+  if (!value || !/^(?:https?:)?\/\//i.test(value)) return null;
+  try {
+    const url = new URL(value.startsWith('//') ? 'https:' + value : value);
+    if (
+      url.hostname === 'asset.localhost' ||
+      url.hostname === 'tauri.localhost'
+    )
+      return null;
+    if (
+      requireImageExtension &&
+      !/\.(?:avif|bmp|gif|ico|jpe?g|png|svg|webp)$/i.test(url.pathname)
+    )
+      return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+/** Explicit ![] images need no extension. Ordinary links must name an image. */
+export function isNetworkImageLink(href: string): boolean {
+  return networkImageUrl(href, true) !== null;
+}

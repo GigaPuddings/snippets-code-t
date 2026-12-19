@@ -146,6 +146,37 @@ static SEARCH_WINDOW_DESTROY_TOKEN: LazyLock<Mutex<u64>> = LazyLock::new(|| Mute
 struct SearchFocusRestoreState {
     active_token: Option<u64>,
     next_token: u64,
+    from_hotkey: bool,
+}
+
+impl SearchFocusRestoreState {
+    fn return_token(&self) -> Option<u64> {
+        self.active_token.filter(|_| self.from_hotkey)
+    }
+
+    fn arm(&mut self, from_hotkey: bool) {
+        self.next_token = self.next_token.saturating_add(1);
+        self.active_token = Some(self.next_token);
+        self.from_hotkey = from_hotkey;
+    }
+}
+
+#[cfg(test)]
+mod search_return_tests {
+    use super::SearchFocusRestoreState;
+
+    #[test]
+    fn tab_only_returns_to_the_active_keyboard_session() {
+        let mut state = SearchFocusRestoreState::default();
+        state.arm(false);
+        assert!(state.return_token().is_none());
+        state.arm(true);
+        let first = state.return_token().unwrap();
+        state.arm(true);
+        assert_ne!(state.return_token(), Some(first));
+        state.active_token = None;
+        assert!(state.return_token().is_none());
+    }
 }
 
 static SEARCH_FOCUS_RESTORE_STATE: LazyLock<Mutex<SearchFocusRestoreState>> =
@@ -168,21 +199,22 @@ fn cancel_search_window_destroy() {
     let _ = next_search_window_destroy_token();
 }
 
-fn arm_search_focus_restore() -> u64 {
+fn arm_search_focus_restore(from_hotkey: bool) {
     match SEARCH_FOCUS_RESTORE_STATE.lock() {
-        Ok(mut state) => {
-            state.next_token = state.next_token.saturating_add(1);
-            state.active_token = Some(state.next_token);
-            state.next_token
-        }
-        Err(e) => {
-            error!("arm_search_focus_restore: 锁定失败: {}", e);
-            0
-        }
+        Ok(mut state) => state.arm(from_hotkey),
+        Err(e) => error!("arm_search_focus_restore: 锁定失败: {}", e),
     }
 }
 
+fn search_return_token() -> Option<u64> {
+    SEARCH_FOCUS_RESTORE_STATE
+        .lock()
+        .ok()
+        .and_then(|state| state.return_token())
+}
+
 fn disarm_search_focus_restore() {
+    crate::hotkey::request_search_return_tab(false);
     match SEARCH_FOCUS_RESTORE_STATE.lock() {
         Ok(mut state) => {
             state.active_token = None;
@@ -228,11 +260,61 @@ fn is_cursor_over_window(window: &Window) -> bool {
     point.x >= left && point.x <= right && point.y >= top && point.y <= bottom
 }
 
+pub(crate) fn return_to_search() {
+    let Some(app) = APP.get() else { return };
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if search_return_token().is_none() || window.is_focused().unwrap_or(false) {
+        return;
+    }
+    restore_search_window(&window);
+}
+
+fn restore_search_window(window: &WebviewWindow) {
+    *LAST_FOCUS_LOST_TIME.lock().unwrap() = None;
+    if let Err(error) = WindowManager::restore_and_focus(window) {
+        warn!("恢复快速搜索失败: {error}");
+        return;
+    }
+    cancel_search_window_destroy();
+    arm_search_focus_restore(true);
+    // Focusing the native top-level window alone can leave WebView2 without keyboard input.
+    let _ = window.as_ref().set_focus();
+    let _ = window.emit("windowFocused", ());
+}
+
+// Auto-hide still hides immediately. Keep the query for a short Tab return,
+// then release the temporary shortcut and clear the hidden search as usual.
+fn auto_hide_search(window: &Window) {
+    let token = search_return_token();
+    if window.hide().is_err() {
+        return;
+    }
+    schedule_search_window_destroy();
+    let Some(token) = token else {
+        disarm_search_focus_restore();
+        let _ = window.emit("reset-search-state", ());
+        return;
+    };
+    let window = window.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if is_search_focus_restore_token_current(token) && !window.is_visible().unwrap_or(true) {
+            disarm_search_focus_restore();
+            let _ = window.emit("reset-search-state", ());
+        }
+    });
+}
+
 fn schedule_search_focus_restore(window: Window) {
     let Some(token) = current_search_focus_restore_token() else {
         return;
     };
 
+    if search_return_token() == Some(token) {
+        crate::hotkey::request_search_return_tab(true);
+    }
     tauri::async_runtime::spawn(async move {
         for attempt in 0..6 {
             let delay_ms = match attempt {
@@ -1059,6 +1141,10 @@ pub fn hotkey_search(context: Option<String>) {
             return;
         }
     };
+    if is_visible && context.as_deref() == Some("hotkey") && !window.is_focused().unwrap_or(false) {
+        restore_search_window(&window);
+        return;
+    }
     if is_visible {
         let _ = window.emit("reset-search-state", ());
 
@@ -1076,8 +1162,10 @@ pub fn hotkey_search(context: Option<String>) {
         hide_search_window_after_ipc_response(window);
     } else {
         position_search_window_near_top(&window);
-        let mut on_ready: Option<WindowReadyCallback> = Some(Box::new(|window| {
-            arm_search_focus_restore();
+        let from_hotkey = context.as_deref() == Some("hotkey");
+        let mut on_ready: Option<WindowReadyCallback> = Some(Box::new(move |window| {
+            arm_search_focus_restore(from_hotkey);
+            let _ = window.as_ref().set_focus();
             let _ = window.emit("windowFocused", ());
         }));
         match defer_window_show(&window, &mut on_ready) {
@@ -1095,7 +1183,7 @@ pub fn hotkey_search(context: Option<String>) {
 
 // 新增的包装函数，用于快捷键注册
 pub fn hotkey_search_wrapper() {
-    hotkey_search(None);
+    hotkey_search(Some("hotkey".into()));
 }
 
 // 创建config窗口并跳转到设置页面
@@ -2021,6 +2109,9 @@ pub fn create_notification_window_unified(ntype: NotificationType) -> Option<Web
 pub fn handle_window_event(window: &Window, event: &WindowEvent) {
     // 前端卸载阶段的 invoke 在窗口被强制销毁时未必来得及送达；后端按窗口归属取消流式 AI 请求兜底。
     if matches!(event, WindowEvent::Destroyed) {
+        if window.label() == "main" {
+            disarm_search_focus_restore();
+        }
         if window.label().starts_with("pin_") {
             PIN_IMAGE_DATA
                 .lock()
@@ -2041,6 +2132,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
         }
         match event {
             WindowEvent::Focused(true) => {
+                crate::hotkey::request_search_return_tab(false);
                 // 重置失焦时间
                 *LAST_FOCUS_LOST_TIME.lock().unwrap() = None;
                 // 发送窗口聚焦事件
@@ -2085,10 +2177,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
                         if let Ok(has_focus) = window_clone.is_focused() {
                             if !has_focus {
                                 // println!("延迟判断后确认窗口失焦，隐藏窗口");
-                                let _ = window_clone.emit("reset-search-state", ());
-                                disarm_search_focus_restore();
-                                let _ = window_clone.hide();
-                                schedule_search_window_destroy();
+                                auto_hide_search(&window_clone);
                                 // 同时关闭预览窗口（直接调用而不是通过 command）
                                 if let Some(app) = APP.get() {
                                     if let Some(preview_window) = app.get_webview_window("preview")
@@ -2136,10 +2225,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
                                 if focus_lost_time.elapsed() < std::time::Duration::from_millis(500)
                                 {
                                     // println!("拖拽结束后检测窗口无焦点，隐藏窗口");
-                                    let _ = window_clone.emit("reset-search-state", ());
-                                    disarm_search_focus_restore();
-                                    let _ = window_clone.hide();
-                                    schedule_search_window_destroy();
+                                    auto_hide_search(&window_clone);
                                 }
                             }
                         }

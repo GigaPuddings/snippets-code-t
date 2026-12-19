@@ -93,13 +93,26 @@ const handleGoConfig = async (): Promise<void> => {
     );
   }
 };
+const restoreSearchInput = () => {
+  handleBackToSearch();
+  // Native focus and WebView2 focus can arrive on different frames. Don't
+  // steal focus back if the user has already moved to the results.
+  requestAnimationFrame(() => {
+    if (
+      isSearchMode.value &&
+      document.hasFocus() &&
+      document.activeElement === document.body
+    )
+      searchInputRef.value?.focus();
+  });
+};
+
 const focusSearchWindow = async (): Promise<void> => {
   await getCurrentWindow()
     .setFocus()
     .catch(() => undefined);
-  setMode('SEARCH');
   await nextTick();
-  requestAnimationFrame(() => searchInputRef.value?.focus());
+  restoreSearchInput();
 };
 
 const aiPrompt = computed(() => searchText.value.trim());
@@ -186,11 +199,8 @@ onMounted(async () => {
   // Focus explicitly so input works before a pointer-enter event occurs.
   void focusSearchWindow();
 
-  unlistenWindowFocused = await listen('windowFocused', () => {
-    if (searchText.value) resultRef.value?.switchTab('text');
-    handleBackToSearch();
-    if (searchText.value) searchInputRef.value?.select();
-  });
+  window.addEventListener('focus', restoreSearchInput);
+  unlistenWindowFocused = await listen('windowFocused', restoreSearchInput);
 
   // 监听重置搜索状态事件（当窗口被其他操作关闭时）
   unlistenResetSearchState = await listen('reset-search-state', () => {
@@ -202,6 +212,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener('focus', restoreSearchInput);
   document.removeEventListener('keydown', handleEscape);
   window.removeEventListener('keydown', handleAiChatShortcut, true);
   unlistenWindowFocused?.();
