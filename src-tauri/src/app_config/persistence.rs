@@ -293,6 +293,12 @@ impl AppConfigManager {
                 self.config.offline_model_activated = None;
                 self.config.translate_hotkey = None;
                 self.config.selection_translate_hotkey = None;
+                self.config
+                    .extra
+                    .remove("selection_translate_replace_hotkey");
+                self.config
+                    .extra
+                    .remove("selection_translate_replace_zh_hotkey");
             }
             "screenshot" => {
                 self.config.ocr_engine = None;

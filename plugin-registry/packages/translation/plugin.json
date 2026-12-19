@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "translation",
-  "version": "2.0.25",
+  "version": "2.0.26",
   "kind": "local",
   "name": {
     "i18nKey": "plugins.translation.name",
@@ -22,7 +22,9 @@
     ],
     "hotkeys": [
       "translate",
-      "selection_translate"
+      "selection_translate",
+      "selection_translate_replace",
+      "selection_translate_replace_zh"
     ],
     "trayItems": [
       "translate"
@@ -39,14 +41,14 @@
   "permissions": [
     "command:*"
   ],
-  "compatibleAppVersion": ">=2.2.20",
+  "compatibleAppVersion": ">=2.2.21",
   "entry": {
     "frontend": "dist/frontend.js",
     "styles": [
-      "dist/assets/runtime-entry-fxeMF47e.css"
+      "dist/assets/runtime-entry-Cli4rSow.css"
     ]
   },
-  "minAppVersion": "2.2.20",
+  "minAppVersion": "2.2.21",
   "repository": "https://github.com/GigaPuddings/snippets-code-plugin-translation",
-  "releaseUrl": "https://github.com/GigaPuddings/snippets-code-plugin-translation/releases/tag/2.0.25"
+  "releaseUrl": "https://github.com/GigaPuddings/snippets-code-plugin-translation/releases/tag/2.0.26"
 }

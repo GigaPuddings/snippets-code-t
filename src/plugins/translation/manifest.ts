@@ -8,7 +8,12 @@ export const translationPlugin: BuiltinPlugin = {
   enabledByDefault: true,
   routeNames: ['Translate'],
   settingsTabs: ['translation'],
-  hotkeys: ['translate', 'selection_translate'],
+  hotkeys: [
+    'translate',
+    'selection_translate',
+    'selection_translate_replace',
+    'selection_translate_replace_zh'
+  ],
   trayItems: ['translate'],
   searchSources: [],
   optionalDependencies: ['translation-offline-runtime'],

@@ -198,6 +198,13 @@ function keyDown(e: Event | KeyboardEvent, setKey: (value: string) => void) {
     mainKey = event.code;
   } else if (keyMap[event.code]) {
     mainKey = keyMap[event.code];
+  } else if (!event.code || event.code === 'Unidentified') {
+    // 部分虚拟键盘、远程桌面只传递虚拟键值，没有物理扫描码。
+    if (/^[a-z0-9]$|^F(?:[1-9]|1\d|2[0-4])$/i.test(event.key)) {
+      mainKey = event.key.toUpperCase();
+    } else if (event.keyCode >= 65 && event.keyCode <= 90) {
+      mainKey = String.fromCharCode(event.keyCode);
+    }
   }
 
   if (mainKey) {

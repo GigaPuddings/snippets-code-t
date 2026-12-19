@@ -601,7 +601,7 @@ pub struct WindowSpec {
 
 impl WindowSpec {
     // 转换为 WindowConfig
-    fn to_window_config(&self) -> WindowConfig {
+    pub(crate) fn to_window_config(&self) -> WindowConfig {
         WindowConfig {
             title: self.title.to_string(),
             width: self.width,
@@ -1002,25 +1002,29 @@ fn focus_window_for_paste(hwnd: HWND) -> bool {
     false
 }
 
-fn send_ctrl_v() -> bool {
+pub(crate) fn send_ctrl_v() -> bool {
+    send_ctrl_key(windows::Win32::UI::Input::KeyboardAndMouse::VK_V)
+}
+
+pub(crate) fn send_ctrl_key(key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_V,
+        SendInput, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP, VK_CONTROL,
     };
 
     let mut inputs: [INPUT; 4] = unsafe { std::mem::zeroed() };
 
     inputs[0].r#type = INPUT_KEYBOARD;
-    inputs[0].Anonymous.ki.wVk = VIRTUAL_KEY(VK_CONTROL.0);
+    inputs[0].Anonymous.ki.wVk = VK_CONTROL;
 
     inputs[1].r#type = INPUT_KEYBOARD;
-    inputs[1].Anonymous.ki.wVk = VIRTUAL_KEY(VK_V.0);
+    inputs[1].Anonymous.ki.wVk = key;
 
     inputs[2].r#type = INPUT_KEYBOARD;
-    inputs[2].Anonymous.ki.wVk = VIRTUAL_KEY(VK_V.0);
+    inputs[2].Anonymous.ki.wVk = key;
     inputs[2].Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
 
     inputs[3].r#type = INPUT_KEYBOARD;
-    inputs[3].Anonymous.ki.wVk = VIRTUAL_KEY(VK_CONTROL.0);
+    inputs[3].Anonymous.ki.wVk = VK_CONTROL;
     inputs[3].Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
 
     let result = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };

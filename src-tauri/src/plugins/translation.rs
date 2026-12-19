@@ -1,3 +1,5 @@
+pub(crate) mod replace;
+
 use log::info;
 use regex::Regex;
 use reqwest::Client;

@@ -14,6 +14,17 @@ export const ATTACHMENT_CONFIG_UPDATED_EVENT = 'attachment-config-updated';
 let attachmentConfigCache: AttachmentConfig | null = null;
 let attachmentConfigRequest: Promise<AttachmentConfig> | null = null;
 
+export async function fetchRemoteAttachmentImage(url: string): Promise<Blob> {
+  const { base64, mimeType } = await invoke<{
+    base64: string;
+    mimeType: string;
+  }>('fetch_remote_attachment_image', { url });
+  const bytes = Uint8Array.from(atob(base64), (character) =>
+    character.charCodeAt(0)
+  );
+  return new Blob([bytes], { type: mimeType });
+}
+
 export async function saveImageAttachment(
   noteFilePath: string,
   imageData: string,

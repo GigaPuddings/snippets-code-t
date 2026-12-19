@@ -1,6 +1,7 @@
 <script lang="ts" setup>
+import { createTranslationInput } from './translationInput';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { emitTo, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import modal from '@/utils/modal';
 import googleIcon from '@/assets/svg/google.svg';
@@ -13,6 +14,7 @@ import { LOCAL_AI_PROVIDER_ID, translateWithAi } from '@/ai';
 import { isLocalAiModelUnavailableError } from '@/api/localAi';
 import {
   translateOffline,
+  isTranslationInProgress,
   canUseOfflineTranslation,
   isModelCached,
   warmupOfflineTranslator,
@@ -33,18 +35,14 @@ const pluginStore = usePluginStore();
 const appWindow = getCurrentWindow();
 
 // 组件和状态
-const translating = ref(false);
 const sourceText = ref('');
 const sourceLanguage = ref('auto');
 const targetLanguage = ref('zh');
 const isPinned = ref(false);
-const showDeleteButton = ref(false);
-const sourceTextArea = ref();
+const sourceTextArea = ref<{ textarea?: HTMLTextAreaElement }>();
 const offlineModelAvailable = ref(false);
 const localAiAvailable = ref(false);
 
-// IME 输入法组合状态（中文输入时为 true）
-const isComposing = ref(false);
 // 翻译请求代际标记，用于丢弃过期的翻译结果
 let translateGeneration = 0;
 
@@ -134,8 +132,14 @@ const languageOptions = computed(() => [
 let blurTimeout: ReturnType<typeof setTimeout> | null = null;
 let unlisten: (() => void) | null = null;
 
-// 防抖变量
-let translateTimeout: ReturnType<typeof setTimeout> | null = null;
+const translationInput = createTranslationInput(
+  () => void translateAll(),
+  () => {
+    ++translateGeneration;
+    cancelOfflineTranslation();
+    for (const result of translationResults.value) result.loading = false;
+  }
+);
 
 // 记录用户最近一次手动选择的目标语言
 const userPreferredTarget = ref({
@@ -144,17 +148,20 @@ const userPreferredTarget = ref({
 });
 
 const setupListeners = async () => {
-  if (isPinned.value) return;
-
-  // 监听窗口失焦事件
-  const unlistenBlur = await listen('tauri://blur', () => {
+  // Window-scoped events avoid reacting to focus changes in other webviews.
+  const unlistenBlur = await appWindow.listen('tauri://blur', () => {
+    if (isPinned.value || translationInput.composing) return;
     if (blurTimeout) {
       clearTimeout(blurTimeout);
     }
 
     // 延迟关闭窗口，避免在拖动时关闭
     blurTimeout = setTimeout(async () => {
-      if (!isPinned.value) {
+      if (
+        !isPinned.value &&
+        !translationInput.composing &&
+        !(await appWindow.isFocused())
+      ) {
         // 隐藏窗口时清理状态
         resetState();
         await appWindow.hide();
@@ -163,7 +170,7 @@ const setupListeners = async () => {
   });
 
   // 监听窗口获焦事件，取消延迟关闭
-  const unlistenFocus = await listen('tauri://focus', () => {
+  const unlistenFocus = await appWindow.listen('tauri://focus', () => {
     if (blurTimeout) {
       clearTimeout(blurTimeout);
     }
@@ -172,13 +179,13 @@ const setupListeners = async () => {
   });
 
   // 监听窗口显示事件
-  const unlistenShow = await listen('tauri://show', () => {
+  const unlistenShow = await appWindow.listen('tauri://show', () => {
     // 窗口显示时，聚焦输入框
     focusSourceTextArea();
   });
 
   // 监听窗口移动事件，取消延迟关闭
-  const unlistenMove = await listen('tauri://move', () => {
+  const unlistenMove = await appWindow.listen('tauri://move', () => {
     if (blurTimeout) {
       clearTimeout(blurTimeout);
     }
@@ -194,12 +201,29 @@ const setupListeners = async () => {
     resetState();
   });
 
+  // 在后台复用本地模型，不改变翻译窗口中的输入或触发其他在线引擎。
+  const unlistenOfflineReplace = await appWindow.listen<{
+    id: string;
+    text: string;
+  }>('offline-selection-translate', async ({ payload }) => {
+    let result = '';
+    try {
+      if (!isTranslationInProgress()) {
+        result = await translateOffline(payload.text);
+      }
+    } catch {
+      logger.warn('[划词翻译并替换] 离线翻译失败');
+    }
+    await emitTo({ kind: 'App' }, `offline-replace-${payload.id}`, result);
+  });
+
   unlisten = () => {
     unlistenBlur();
     unlistenFocus();
     unlistenMove();
     unlistenSelectionText();
     unlistenResetState();
+    unlistenOfflineReplace();
     unlistenShow();
   };
 };
@@ -209,22 +233,13 @@ const togglePin = async () => {
   isPinned.value = !isPinned.value;
   await appWindow.setAlwaysOnTop(isPinned.value);
 
-  if (isPinned.value) {
-    // 取消监听器
-    if (unlisten) {
-      unlisten();
-      unlisten = null;
-    }
-  } else {
-    // 重新设置监听器
-    setupListeners();
-  }
+  if (blurTimeout) clearTimeout(blurTimeout);
 };
 
 // 重置所有状态
 const resetState = () => {
+  translationInput.reset();
   sourceText.value = '';
-  showDeleteButton.value = false;
   translationResults.value.forEach((result) => {
     result.text = '';
     result.loading = false;
@@ -246,16 +261,6 @@ const swapLanguages = () => {
     ];
     translateAll();
   }
-};
-
-// 清空输入
-const clearInput = () => {
-  sourceText.value = '';
-  translationResults.value.forEach((result) => {
-    result.text = '';
-    result.loading = false;
-  });
-  showDeleteButton.value = false;
 };
 
 // 复制结果
@@ -326,7 +331,11 @@ const onTargetLanguageChange = () => {
 };
 
 // 执行单个引擎翻译
-const translateWithEngine = async (engine: string, generation: number) => {
+const translateWithEngine = async (
+  engine: string,
+  generation: number,
+  textToTranslate: string
+) => {
   const result = translationResults.value.find((r) => r.engine === engine);
   if (!result) return;
 
@@ -340,9 +349,6 @@ const translateWithEngine = async (engine: string, generation: number) => {
 
   result.loading = true;
   result.text = '';
-
-  // 获取当前源文本
-  const textToTranslate = processTextForTranslation(sourceText.value);
 
   // 设置目标语言，对于必应翻译不能用auto
   let currentTargetLang = targetLanguage.value;
@@ -361,6 +367,7 @@ const translateWithEngine = async (engine: string, generation: number) => {
       if (!canUseOfflineTranslation()) {
         // 检查缓存是否存在
         const cached = await isModelCached();
+        if (generation !== translateGeneration) return;
         if (cached) {
           logger.info('[翻译窗口] 离线翻译懒加载：开始加载模型...');
           await warmupOfflineTranslator({ localFilesOnly: true });
@@ -371,6 +378,7 @@ const translateWithEngine = async (engine: string, generation: number) => {
         }
       }
 
+      if (generation !== translateGeneration) return;
       translatedText = await translateOffline(textToTranslate);
     } else if (engine === 'local-ai') {
       const response = await translateWithAi(
@@ -445,45 +453,48 @@ const translateWithEngine = async (engine: string, generation: number) => {
   }
 };
 
-// 执行所有翻译引擎
+// Leave at most one inference running per model. A cancelled WASM call can
+// only stop after the current paragraph, and a local AI request can outlive it.
+const runningModels = new Map<string, Promise<void>>();
+async function runEngine(engine: string, generation: number, text: string) {
+  if (engine !== 'offline' && engine !== 'local-ai')
+    return translateWithEngine(engine, generation, text);
+
+  const previous = runningModels.get(engine);
+  if (previous) await previous;
+  if (generation !== translateGeneration) return;
+  const task = translateWithEngine(engine, generation, text);
+  runningModels.set(engine, task);
+  try {
+    await task;
+  } finally {
+    if (runningModels.get(engine) === task) runningModels.delete(engine);
+  }
+}
+
 const translateAll = async () => {
-  // 清除可能存在的防抖定时器
-  if (translateTimeout) {
-    clearTimeout(translateTimeout);
-    translateTimeout = null;
-  }
-
-  if (!sourceText.value.trim()) {
-    translationResults.value.forEach((result) => {
-      result.text = '';
-      result.loading = false;
-    });
-    translating.value = false;
-    return;
-  }
-
-  // 取消之前正在进行的离线翻译，避免 ONNX 模型推理并发导致内存暴涨
-  cancelOfflineTranslation();
-
-  // 增加代际标记，使之前发起的翻译结果失效
-  const currentGeneration = ++translateGeneration;
-
-  // 翻译前自动设置目标语言
+  if (translationInput.composing) return;
+  translationInput.reset();
+  if (!sourceText.value.trim()) return;
+  const generation = translateGeneration;
   autoSetTargetLanguage();
-
-  translating.value = true;
-
-  // 并行翻译所有可用引擎
-  const promises = availableResults.value.map((result) =>
-    translateWithEngine(result.engine, currentGeneration)
+  const text = processTextForTranslation(sourceText.value);
+  // The installed opus-mt-en-zh model only supports English to Chinese.
+  const from =
+    sourceLanguage.value === 'auto'
+      ? detectLanguage(sourceText.value)
+      : sourceLanguage.value;
+  const offlineSupported =
+    from === 'en' &&
+    !/\p{Script=Han}/u.test(text) &&
+    targetLanguage.value === 'zh';
+  await Promise.all(
+    availableResults.value.map((result) => {
+      result.text = '';
+      if (result.engine === 'offline' && !offlineSupported) return;
+      return runEngine(result.engine, generation, text);
+    })
   );
-
-  await Promise.all(promises);
-
-  // 只有最新的翻译才能清除翻译状态
-  if (currentGeneration === translateGeneration) {
-    translating.value = false;
-  }
 };
 
 // 折叠/展开翻译结果
@@ -491,71 +502,30 @@ const toggleExpand = (result: TranslationResult) => {
   result.expanded = !result.expanded;
 };
 
-// 监听输入变化，自动翻译
-const handleInput = () => {
-  // IME 输入法组合中不处理，避免中文输入过程中触发翻译
-  if (isComposing.value) return;
-
-  showDeleteButton.value = !!sourceText.value;
-
-  // 防抖处理
-  if (translateTimeout) {
-    clearTimeout(translateTimeout);
-  }
-
-  // 如果文本非空，则安排翻译
-  if (sourceText.value.trim()) {
-    translateTimeout = setTimeout(() => {
-      translateAll();
-    }, 500);
-  } else {
-    // 文本为空时清空翻译结果
-    translationResults.value.forEach((result) => {
-      result.text = '';
-      result.loading = false;
-    });
+const handleInput = (value: string) => {
+  if (translationInput.composing) return;
+  if (value.trim()) translationInput.schedule(value);
+  else {
+    translationInput.reset();
+    for (const result of translationResults.value) result.text = '';
   }
 };
 
-// IME 输入法组合事件处理
-const onCompositionStart = () => {
-  isComposing.value = true;
+const onCompositionEnd = (event: CompositionEvent) => {
+  // Element Plus updates v-model on the next tick. Its input event coalesces
+  // with this one, including when WebView2 omits the final input event.
+  if (!translationInput.composing) return;
+  const value = (event.target as HTMLTextAreaElement).value;
+  sourceText.value = value;
+  translationInput.end(value);
+  if (!value.trim()) resetState();
 };
 
-const onCompositionEnd = () => {
-  isComposing.value = false;
-  // Element Plus 在 compositionend 后会自动触发 input 事件，
-  // handleInput 会在此时被调用
-};
-
-// 防止重复翻译的标记
-let lastTranslatedText = '';
-let isTranslating = false;
-
-// 添加一个新方法专门用于处理selection-text事件
 const handleSelectionText = (text: string) => {
-  if (!text) {
-    return;
-  }
-
-  if (text === lastTranslatedText && isTranslating) {
-    return;
-  }
-
-  lastTranslatedText = text;
-  isTranslating = true;
-
+  if (!text) return;
+  if (translationInput.composing) translationInput.reset();
   sourceText.value = text;
-  showDeleteButton.value = true;
-
-  autoSetTargetLanguage();
-
-  translateAll().finally(() => {
-    setTimeout(() => {
-      isTranslating = false;
-    }, 2000);
-  });
-
+  void translateAll();
   focusSourceTextArea();
 };
 
@@ -596,30 +566,15 @@ const translateBack = (result: TranslationResult) => {
   translateAll();
 };
 
-// 聚焦输入框
 const focusSourceTextArea = () => {
-  // 使用更多次尝试和更长的延迟来确保输入框能够获得焦点
-  const attemptFocus = (attempts = 0) => {
-    if (attempts > 5) return; // 最多尝试5次
-
-    if (sourceTextArea.value) {
-      sourceTextArea.value.focus();
-    } else {
-      // 延迟时间随尝试次数增加
-      const delay = 100 * (attempts + 1);
-      setTimeout(() => attemptFocus(attempts + 1), delay);
-    }
-  };
-
-  // 先立即尝试聚焦
-  if (sourceTextArea.value) {
-    sourceTextArea.value.focus();
+  const field = sourceTextArea.value?.textarea;
+  if (
+    field &&
+    !translationInput.composing &&
+    document.activeElement !== field
+  ) {
+    field.focus({ preventScroll: true });
   }
-
-  // 然后使用nextTick确保DOM已更新后再次尝试
-  nextTick(() => {
-    attemptFocus();
-  });
 };
 
 const onSourceLanguageChange = () => {
@@ -675,11 +630,6 @@ onUnmounted(() => {
   if (blurTimeout) {
     clearTimeout(blurTimeout);
   }
-  if (translateTimeout) {
-    clearTimeout(translateTimeout);
-  }
-  // 取消正在进行的离线翻译，释放资源
-  cancelOfflineTranslation();
   resetState();
 });
 </script>
@@ -787,7 +737,7 @@ onUnmounted(() => {
           :placeholder="$t('translate.inputPlaceholder')"
           resize="none"
           @input="handleInput"
-          @compositionstart="onCompositionStart"
+          @compositionstart="translationInput.start"
           @compositionend="onCompositionEnd"
           class="source-textarea"
         />
@@ -808,13 +758,13 @@ onUnmounted(() => {
               </button>
             </el-tooltip>
             <el-tooltip
-              v-if="showDeleteButton"
+              v-if="sourceText"
               :content="$t('translate.deleteText')"
               placement="top"
               :hide-after="1000"
               popper-class="themed-tooltip-popper"
             >
-              <button type="button" @click="clearInput" class="action-btn">
+              <button type="button" @click="resetState" class="action-btn">
                 <Delete :width="18" :height="18" />
               </button>
             </el-tooltip>

@@ -165,6 +165,16 @@ fn register_plugin_hotkey(app_handle: &AppHandle, name: &str, key: &str) -> Resu
         return Ok(());
     };
 
+    // Only the translation plugin's physical shortcut can write into another
+    // application. Do not expose this action via show_hide_window_command.
+    use crate::plugins::translation::replace;
+    if let Some(direction) = replace::Direction::from_action(name) {
+        if plugin_id != "translation" {
+            return Err("划词替换仅限翻译插件使用".into());
+        }
+        return register(app_handle, name, move || replace::start(direction), key);
+    }
+
     let action_label = name.to_string();
     register(
         app_handle,

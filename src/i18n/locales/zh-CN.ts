@@ -893,6 +893,12 @@ export default {
     translateHotkeyDesc: '设置翻译窗口唤醒快捷键',
     selectionTranslateHotkey: '划词翻译快捷键：',
     selectionTranslateHotkeyDesc: '设置划词翻译功能快捷键',
+    selection_translate_replaceHotkey: '划词翻译并替换（中译英）：',
+    selection_translate_replaceHotkeyDesc:
+      '使用翻译配置中的默认引擎将选中的中文替换为英文。离线模型仅支持英译中。部分编辑器会使用剪贴板。',
+    selection_translate_replace_zhHotkey: '划词翻译并替换（英译中）：',
+    selection_translate_replace_zhHotkeyDesc:
+      '使用翻译配置中的默认引擎将选中的英文替换为中文。部分编辑器会使用剪贴板。',
     screenshotHotkey: '截图快捷键：',
     screenshotHotkeyDesc: '设置截图功能快捷键',
     screenRecorderHotkey: '录屏快捷键：',
@@ -2638,7 +2644,7 @@ export default {
   translation: {
     title: '翻译配置',
     defaultEngine: '默认翻译引擎',
-    defaultEngineDesc: '设置截图翻译和划词翻译的默认引擎',
+    defaultEngineDesc: '设置截图翻译、划词翻译和双向划词替换的默认引擎',
     google: '谷歌翻译',
     bing: '必应翻译',
     offline: '离线翻译',

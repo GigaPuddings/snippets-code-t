@@ -940,6 +940,14 @@ export default {
     translateHotkeyDesc: 'Set hotkey to open translate window',
     selectionTranslateHotkey: 'Selection Translate Hotkey:',
     selectionTranslateHotkeyDesc: 'Set hotkey for selection translation',
+    selection_translate_replaceHotkey:
+      'Translate and Replace (Chinese to English):',
+    selection_translate_replaceHotkeyDesc:
+      'Replace selected Chinese text with English using the default engine. The offline model only supports English to Chinese. Some editors use the clipboard.',
+    selection_translate_replace_zhHotkey:
+      'Translate and Replace (English to Chinese):',
+    selection_translate_replace_zhHotkeyDesc:
+      'Replace selected English text with Chinese using the default engine. Some editors use the clipboard.',
     screenshotHotkey: 'Screenshot Hotkey:',
     screenshotHotkeyDesc: 'Set hotkey for screenshot',
     screenRecorderHotkey: 'Screen Recorder Hotkey:',
@@ -2784,7 +2792,7 @@ export default {
     title: 'Translation',
     defaultEngine: 'Default Engine',
     defaultEngineDesc:
-      'Set default engine for screenshot and selection translation',
+      'Choose the default engine for screenshots, selections and both translate-and-replace shortcuts',
     google: 'Google Translate',
     bing: 'Bing Translate',
     offline: 'Offline Translate',

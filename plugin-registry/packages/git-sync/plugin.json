@@ -25,7 +25,7 @@
   "entry": {
     "frontend": "dist/frontend.js",
     "styles": [
-      "dist/assets/runtime-entry-BQCu5tvj.css"
+      "dist/assets/runtime-entry-BMJrapvb.css"
     ]
   },
   "minAppVersion": "2.2.18",
