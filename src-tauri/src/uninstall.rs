@@ -5,7 +5,7 @@
 //! 保存已验证的当前路径，供用户明确勾选“删除全部数据”时使用。
 
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
 const UNINSTALL_REGISTRY_KEY: &str = r"Software\snippets-code\snippets-code";
@@ -24,30 +24,21 @@ pub struct UninstallCleanupPathReport {
 
 pub fn record_current_paths(app_handle: &AppHandle) {
     match record_current_paths_checked(app_handle) {
-        Ok(report) => log::info!(
+        Ok(Some(report)) => log::info!(
             "[Uninstall] 卸载路径刷新完成: data={}, workspace={}, plugins={}",
             report.data_dir,
             report.workspace_dir.as_deref().unwrap_or("<none>"),
             report.plugin_dir
         ),
-        Err(error) => log_uninstall_registration_error("卸载路径刷新失败", &error),
-    }
-}
-
-fn log_uninstall_registration_error(context: &str, error: &str) {
-    // `cargo tauri dev` 不会生成 NSIS uninstall.exe，这是开发环境的预期状态。
-    // 发布构建缺少卸载器仍然保持 WARN，以便发现安装包问题。
-    if cfg!(debug_assertions) && error.starts_with("当前目录不存在 uninstall.exe") {
-        log::debug!("[Uninstall] {}: {}", context, error);
-    } else {
-        log::warn!("[Uninstall] {}: {}", context, error);
+        Ok(None) => log::debug!("[Uninstall] 开发环境未安装 NSIS 卸载器，跳过路径登记"),
+        Err(error) => log::warn!("[Uninstall] 卸载路径刷新失败: {}", error),
     }
 }
 
 #[tauri::command]
 pub fn refresh_uninstall_cleanup_paths(
     app_handle: AppHandle,
-) -> Result<UninstallCleanupPathReport, String> {
+) -> Result<Option<UninstallCleanupPathReport>, String> {
     record_current_paths_checked(&app_handle)
 }
 
@@ -74,23 +65,37 @@ fn is_managed_nsis_executable(executable_path: &Path) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn managed_nsis_installation() -> Result<std::path::PathBuf, String> {
+fn managed_nsis_installation() -> Result<Option<PathBuf>, String> {
     let executable_path = std::env::current_exe()
         .map_err(|error| format!("无法读取当前可执行文件路径: {}", error))?;
+    check_nsis_installation(executable_path, cfg!(debug_assertions))
+}
+
+#[cfg(target_os = "windows")]
+fn check_nsis_installation(
+    executable_path: PathBuf,
+    debug: bool,
+) -> Result<Option<PathBuf>, String> {
     if !is_managed_nsis_executable(&executable_path) {
+        // cargo tauri dev 没有卸载器，不应覆盖已安装版本的清理路径。
+        if debug {
+            return Ok(None);
+        }
         return Err(format!(
             "当前目录不存在 uninstall.exe: {}",
             executable_path.display()
         ));
     }
-    Ok(executable_path)
+    Ok(Some(executable_path))
 }
 
 #[cfg(target_os = "windows")]
 fn record_current_paths_checked(
     app_handle: &AppHandle,
-) -> Result<UninstallCleanupPathReport, String> {
-    let executable_path = managed_nsis_installation()?;
+) -> Result<Option<UninstallCleanupPathReport>, String> {
+    let Some(executable_path) = managed_nsis_installation()? else {
+        return Ok(None);
+    };
     let data_dir = crate::json_config::get_data_dir(app_handle);
     let workspace_dir = crate::json_config::get_workspace_root(app_handle)?;
     let plugin_dir = crate::app_config::get_plugin_install_dir(app_handle.clone())?;
@@ -102,27 +107,29 @@ fn record_current_paths_checked(
     }
     write_recorded_path(PLUGIN_DIR_VALUE, Path::new(&plugin_dir))?;
 
-    Ok(UninstallCleanupPathReport {
+    Ok(Some(UninstallCleanupPathReport {
         executable_path: executable_path.to_string_lossy().into_owned(),
         data_dir: data_dir.to_string_lossy().into_owned(),
         workspace_dir: workspace_dir.map(|path| path.to_string_lossy().into_owned()),
         plugin_dir,
-    })
+    }))
 }
 
 #[cfg(not(target_os = "windows"))]
 fn record_current_paths_checked(
     _app_handle: &AppHandle,
-) -> Result<UninstallCleanupPathReport, String> {
+) -> Result<Option<UninstallCleanupPathReport>, String> {
     Err("卸载路径登记仅适用于 Windows NSIS 安装包".to_string())
 }
 
 #[cfg(target_os = "windows")]
 fn record_path(value_name: &str, path: &Path) {
-    if let Err(error) =
-        managed_nsis_installation().and_then(|_| write_recorded_path(value_name, path))
-    {
-        log_uninstall_registration_error(&format!("跳过卸载路径登记: {}", value_name), &error);
+    let result = managed_nsis_installation().and_then(|installation| match installation {
+        Some(_) => write_recorded_path(value_name, path),
+        None => Ok(()),
+    });
+    if let Err(error) = result {
+        log::warn!("[Uninstall] 跳过卸载路径登记 {}: {}", value_name, error);
     }
 }
 
@@ -173,4 +180,20 @@ fn delete_recorded_path(value_name: &str) -> Result<(), String> {
         Err(error) => return Err(format!("清除卸载路径注册表项失败: {}", error)),
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_uninstaller_is_optional_only_in_development() {
+        let exe = std::env::temp_dir()
+            .join(format!("snippets-uninstalled-{}", std::process::id()))
+            .join("snippets-code.exe");
+        assert!(check_nsis_installation(exe.clone(), true)
+            .unwrap()
+            .is_none());
+        assert!(check_nsis_installation(exe, false).is_err());
+    }
 }

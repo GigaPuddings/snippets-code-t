@@ -8,5 +8,7 @@ export interface UninstallCleanupPathReport {
 }
 
 export const refreshUninstallCleanupPaths =
-  (): Promise<UninstallCleanupPathReport> =>
-    invoke<UninstallCleanupPathReport>('refresh_uninstall_cleanup_paths');
+  (): Promise<UninstallCleanupPathReport | null> =>
+    invoke<UninstallCleanupPathReport | null>(
+      'refresh_uninstall_cleanup_paths'
+    );

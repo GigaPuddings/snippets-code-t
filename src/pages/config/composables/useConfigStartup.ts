@@ -30,17 +30,17 @@ export interface ConfigStartupDeps {
   nextRender?: (callback: () => void) => void;
   checkShouldInitialize?: () => Promise<boolean>;
   initCleanupCache?: () => Promise<void>;
-  refreshUninstallCleanupPaths?: () => Promise<UninstallCleanupPathReport>;
+  refreshUninstallCleanupPaths?: () => Promise<UninstallCleanupPathReport | null>;
 }
 
 async function refreshUninstallPaths(
-  refresh: () => Promise<UninstallCleanupPathReport>,
+  refresh: () => Promise<UninstallCleanupPathReport | null>,
   logger: ConfigStartupLogger,
   now: () => number
 ): Promise<void> {
   try {
     const report = await refresh();
-    logger.info('[Config] 卸载清理路径已刷新', report);
+    if (report) logger.info('[Config] 卸载清理路径已刷新', report);
   } catch (error) {
     logger.warn('[Config] 卸载清理路径刷新失败', {
       error: error instanceof Error ? error.message : String(error),
