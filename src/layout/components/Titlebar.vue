@@ -6,7 +6,7 @@
   >
     <nav
       v-if="isConfigRoute"
-      class="flex h-full shrink-0 items-center gap-1 px-2"
+      class="flex h-full shrink-0 items-center gap-1 px-2 max-sm:gap-0 max-sm:px-1"
       :aria-label="t('titlebar.navigation')"
       data-tauri-drag-region
     >
@@ -64,7 +64,7 @@
     </div>
     <div
       v-else
-      class="flex min-w-0 flex-1 items-center gap-1.5 pr-3 text-ui font-medium text-[var(--workspace-nav-text)]"
+      class="flex min-w-0 flex-1 items-center gap-1.5 pr-3 text-ui font-medium text-[var(--workspace-nav-text)] max-sm:gap-0 max-sm:[&_.ui-action]:px-1"
       data-tauri-drag-region
     >
       <el-dropdown
@@ -292,6 +292,7 @@
 
     <!-- 窗口控制与搜索窗口操作 -->
     <div class="titlebar-right">
+      <CategorySyncStatus v-if="isWorkspace" :compact="isNarrow" />
       <!-- 配置窗口始终保留置顶；窄搜索窗口将其放入更多菜单 -->
       <template v-if="!isNarrow || isConfigRoute">
         <button
@@ -512,6 +513,7 @@ import {
 import modal from '@/utils/modal';
 import { useI18n } from 'vue-i18n';
 import ConfigQuickSearch from '@/components/ConfigQuickSearch/index.vue';
+import CategorySyncStatus from '@/pages/config/components/category/components/CategorySyncStatus.vue';
 import { CommonDialog } from '@/components/UI';
 import { useConfigQuickSearch } from '@/composables/useConfigQuickSearch';
 import { useUpdateAvailability } from '@/composables/useUpdateAvailability';
@@ -578,7 +580,7 @@ const windowMenuOpen = ref(false);
 const helpMenuOpen = ref(false);
 const releaseNotesHtml = computed(() => markdownToHtml(releaseNotes));
 
-/** 搜索窗口的操作收纳与快捷搜索显示断点。 */
+/** 标题栏的紧凑布局与快捷搜索显示断点。 */
 const TITLEBAR_NARROW_BREAKPOINT = 720;
 const TITLEBAR_SEARCH_BREAKPOINT = 980;
 

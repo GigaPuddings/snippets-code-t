@@ -145,7 +145,9 @@ function revealRow(row: HTMLElement): void {
   const scroller = list?.closest<HTMLElement>('.category-page__browse');
   if (!scroller?.clientHeight || !list?.contains(row)) return;
   const viewportTop = scroller.getBoundingClientRect().top + scroller.clientTop;
-  const viewportBottom = viewportTop + scroller.clientHeight;
+  const bottomInset =
+    parseFloat(getComputedStyle(scroller).scrollPaddingBottom) || 0;
+  const viewportBottom = viewportTop + scroller.clientHeight - bottomInset;
   const item = row.getBoundingClientRect();
   if (item.top < viewportTop) scroller.scrollTop += item.top - viewportTop;
   else if (item.bottom > viewportBottom)

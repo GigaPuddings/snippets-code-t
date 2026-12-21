@@ -61,7 +61,12 @@
               :folder="creationFolderName"
               @create="createContent"
             />
-            <QuickNav :active-view="sidebarMode" @open="sidebarMode = $event" />
+            <div class="ui-sidebar-scroll min-h-0 overflow-y-auto">
+              <QuickNav
+                :active-view="sidebarMode"
+                @open="sidebarMode = $event"
+              />
+            </div>
             <CategoryHeader
               :sort-order="categorySort"
               :has-folders="
@@ -84,15 +89,17 @@
               @add="openAddCategoryDialog"
               @back="showFolders"
             />
+            <!-- 分隔条有一半位于侧栏内，留出 4px 让整个滚动条都可以拖动。 -->
             <div
-              class="category-page__browse"
+              v-if="sidebarMode === 'folders'"
               ref="browseRef"
-              :class="{
-                'ui-sidebar-scroll': sidebarMode === 'folders',
-                'category-page__browse--results': sidebarMode !== 'folders'
-              }"
+              class="category-page__browse ui-sidebar-scroll mr-1 min-h-[calc(3*var(--app-ui-row-height))] flex-1 overflow-y-auto px-2 after:block after:h-3"
+              :class="{ 'scroll-pb-10': recentDocuments.length }"
+              @scroll.passive="trackBrowseScroll"
+              @scrollend="handleBrowseScrollEnd"
+              @wheel.passive="handleBrowseWheel"
             >
-              <div v-if="sidebarMode === 'folders'" class="category-page__list">
+              <div class="pt-1">
                 <CategoryListView
                   :key="categories[0]?.workspaceRoot"
                   :categories="categories"
@@ -110,41 +117,55 @@
                   "
                 />
               </div>
-              <div
-                ref="sidebarResults"
-                id="category-side-results"
-                class="min-h-0 flex-1 overflow-hidden px-2"
-                :class="sidebarMode === 'folders' ? 'hidden' : 'flex flex-col'"
-              ></div>
               <details
-                v-if="sidebarMode === 'folders'"
+                v-if="recentDocuments.length"
+                ref="recentSection"
+                :key="categories[0]?.workspaceRoot"
                 open
-                class="recent-documents px-2 pb-3 pt-2"
+                class="recent-documents group/recent contents [&_[role=link]]:px-1"
               >
                 <summary
-                  class="ui-section-heading mb-1 cursor-pointer list-none px-3"
+                  class="sticky bottom-0 z-10 -mx-2 mt-1 block h-10 cursor-pointer list-none bg-panel px-2 py-1 shadow-none focus-visible:-outline-offset-2 focus-visible:outline-primary"
+                  :class="{
+                    'recent-documents__summary--stuck': recentDocumentsStuck
+                  }"
+                  @click="handleRecentDocumentsClick"
                 >
-                  {{ t('nav.recentDocuments') }}
+                  <span
+                    class="ui-list-action ui-section-heading flex h-full items-center justify-between gap-2 px-3"
+                  >
+                    {{ t('nav.recentDocuments') }}
+                    <ChevronRight
+                      class="mr-1.5 size-3.5 shrink-0 transition-transform duration-150 motion-reduce:transition-none"
+                      :class="{ 'rotate-90': recentDocumentsExpanded }"
+                      aria-hidden="true"
+                    />
+                  </span>
                 </summary>
-                <ContentItem
-                  v-for="item in recentDocuments"
-                  :key="String(item.id)"
-                  :content="item"
-                  :category-id="item.category_id ?? ''"
-                  @delete="dispatchContentAction('delete', item)"
-                  @change-category="
-                    dispatchContentAction('change-category', item)
-                  "
-                  @convert-type="
-                    (_, targetType) =>
-                      dispatchContentAction('convert-type', item, targetType)
-                  "
-                />
+                <div ref="recentContent">
+                  <ContentItem
+                    v-for="item in recentDocuments"
+                    :key="String(item.id)"
+                    :content="item"
+                    :category-id="item.category_id ?? ''"
+                    @delete="dispatchContentAction('delete', item)"
+                    @change-category="
+                      dispatchContentAction('change-category', item)
+                    "
+                    @convert-type="
+                      (_, targetType) =>
+                        dispatchContentAction('convert-type', item, targetType)
+                    "
+                  />
+                </div>
               </details>
             </div>
-            <div class="shrink-0 px-2 pb-2 pt-1">
-              <CategorySyncStatus />
-            </div>
+            <div
+              ref="sidebarResults"
+              id="category-side-results"
+              class="min-h-[calc(3*var(--app-ui-row-height))] flex-1 overflow-hidden px-2"
+              :class="sidebarMode === 'folders' ? 'hidden' : 'flex flex-col'"
+            ></div>
           </div>
         </section>
       </template>
@@ -189,7 +210,6 @@ import ContentItem from '@/components/ContentItem/index.vue';
 import { useCategoryManagement } from './composables/useCategoryManagement';
 import CategoryHeader from './components/CategoryHeader.vue';
 import CategoryListView from './components/CategoryListView.vue';
-import CategorySyncStatus from './components/CategorySyncStatus.vue';
 import ContentCreateControl from './components/ContentCreateControl.vue';
 import GitContributionMiniEntry from '@/plugins/git-sync/components/GitContributionMiniEntry.vue';
 import { PromptDialog } from '@/components/UI';
@@ -209,6 +229,7 @@ import {
 } from '@/utils/fragmentDragDrop';
 import { useConfigQuickSearch } from '@/composables/useConfigQuickSearch';
 import { getConfigTabLabelKey } from '@/plugins/navigation';
+import ChevronRight from '~icons/lucide/chevron-right';
 import Search from '~icons/lucide/search';
 
 const store = useConfigurationStore();
@@ -416,6 +437,182 @@ const showAddCategoryDialog = ref(false);
 const browseRef = ref<HTMLElement | null>(null);
 const newCategoryName = ref('');
 
+const recentSection = ref<HTMLDetailsElement | null>(null);
+const recentContent = ref<HTMLElement | null>(null);
+const recentDocumentsExpanded = ref(true);
+const recentDocumentsStuck = ref(false);
+let recentDocumentsFrame: number | null = null;
+let collapsingRecentDocuments = false;
+let lastBrowseTop = 0;
+let scrollingDown = false;
+
+watch(browseRef, () => {
+  lastBrowseTop = 0;
+  scrollingDown = false;
+});
+
+watch(recentSection, (details) => {
+  if (recentDocumentsFrame !== null) cancelAnimationFrame(recentDocumentsFrame);
+  recentDocumentsFrame = null;
+  collapsingRecentDocuments = false;
+  recentDocumentsExpanded.value = details?.open ?? true;
+  recentDocumentsStuck.value = false;
+  void nextTick(updateRecentDocumentsSticky);
+});
+
+function remainingScroll(scroller: HTMLElement): number {
+  return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+}
+
+function updateRecentDocumentsSticky(): void {
+  const scroller = browseRef.value;
+  const heading = recentSection.value?.querySelector('summary');
+  if (!scroller || !heading) {
+    recentDocumentsStuck.value = false;
+    return;
+  }
+
+  const atScrollerBottom =
+    Math.abs(
+      heading.getBoundingClientRect().bottom -
+        scroller.getBoundingClientRect().bottom
+    ) <= 1;
+  recentDocumentsStuck.value =
+    atScrollerBottom && remainingScroll(scroller) > 1;
+}
+
+function shouldReduceMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function cancelRecentDocumentsFrame(): void {
+  if (recentDocumentsFrame !== null) cancelAnimationFrame(recentDocumentsFrame);
+  recentDocumentsFrame = null;
+}
+
+function finishRecentDocumentsCollapse(details: HTMLDetailsElement): void {
+  if (!collapsingRecentDocuments) return;
+  collapsingRecentDocuments = false;
+  details.open = false;
+  updateRecentDocumentsSticky();
+}
+
+function collapseRecentDocuments(
+  scroller: HTMLElement,
+  details: HTMLDetailsElement
+): void {
+  const content = recentContent.value;
+  cancelRecentDocumentsFrame();
+  recentDocumentsExpanded.value = false;
+  collapsingRecentDocuments = true;
+
+  if (!content || shouldReduceMotion()) {
+    finishRecentDocumentsCollapse(details);
+    return;
+  }
+
+  // 先滚动到内容折叠后的底部，scrollend 后再关闭 details，避免位置跳变。
+  const top = Math.max(
+    0,
+    scroller.scrollHeight - scroller.clientHeight - content.offsetHeight
+  );
+  if (scroller.scrollTop - top <= 1) {
+    finishRecentDocumentsCollapse(details);
+    return;
+  }
+  scroller.scrollTo({ top, behavior: 'smooth' });
+}
+
+function revealRecentDocuments(
+  scroller: HTMLElement,
+  details: HTMLDetailsElement
+): void {
+  cancelRecentDocumentsFrame();
+  collapsingRecentDocuments = false;
+  recentDocumentsExpanded.value = true;
+  details.open = true;
+
+  // 等 open 更新布局后再读取完整高度，保持与首次展示一致的滚动动画。
+  recentDocumentsFrame = requestAnimationFrame(() => {
+    recentDocumentsFrame = null;
+    if (
+      browseRef.value !== scroller ||
+      recentSection.value !== details ||
+      !recentDocumentsExpanded.value
+    )
+      return;
+    updateRecentDocumentsSticky();
+    scroller.scrollTo({
+      top: scroller.scrollHeight,
+      behavior: shouldReduceMotion() ? 'instant' : 'smooth'
+    });
+  });
+}
+
+function handleRecentDocumentsClick(event: MouseEvent): void {
+  const scroller = browseRef.value;
+  const details = recentSection.value;
+  if (!scroller || !details) return;
+  event.preventDefault();
+  if (recentDocumentsExpanded.value && remainingScroll(scroller) <= 1) {
+    collapseRecentDocuments(scroller, details);
+    return;
+  }
+  revealRecentDocuments(scroller, details);
+}
+
+function trackBrowseScroll(event: Event): void {
+  const top = (event.currentTarget as HTMLElement).scrollTop;
+  scrollingDown = top > lastBrowseTop;
+  lastBrowseTop = top;
+  updateRecentDocumentsSticky();
+}
+
+function handleBrowseScrollEnd(): void {
+  const details = recentSection.value;
+  if (collapsingRecentDocuments && details) {
+    finishRecentDocumentsCollapse(details);
+    return;
+  }
+  settleBrowseScroll();
+}
+
+function settleBrowseScroll(): void {
+  const scroller = browseRef.value;
+  const details = recentSection.value;
+  const heading = details?.querySelector('summary');
+  if (!scrollingDown || !scroller || !details || !heading) return;
+
+  const remaining = remainingScroll(scroller);
+  if (recentDocumentsExpanded.value) {
+    // 第一条文档露出后再补齐滚动，矮窗口最多自动移动半屏。
+    const visible =
+      scroller.getBoundingClientRect().bottom -
+      heading.getBoundingClientRect().bottom;
+    if (
+      remaining <= 1 ||
+      remaining > scroller.clientHeight / 2 ||
+      visible < heading.offsetHeight / 2
+    )
+      return;
+  } else if (remaining > heading.offsetHeight) return;
+  revealRecentDocuments(scroller, details);
+}
+
+function handleBrowseWheel(event: WheelEvent): void {
+  // 在底部折叠后继续向下滚，滚动位置不变，浏览器不会再触发 scroll。
+  const scroller = browseRef.value;
+  const details = recentSection.value;
+  if (
+    event.deltaY > 0 &&
+    scroller &&
+    details &&
+    !recentDocumentsExpanded.value &&
+    (collapsingRecentDocuments || remainingScroll(scroller) <= 1)
+  )
+    revealRecentDocuments(scroller, details);
+}
+
 const openAddCategoryDialog = () => {
   newCategoryName.value = '';
   showAddCategoryDialog.value = true;
@@ -565,12 +762,15 @@ onMounted(async () => {
 
   window.addEventListener('refresh-data', handleRefreshData);
   window.addEventListener('refresh-categories', handleDirsChanged);
+  window.addEventListener('resize', updateRecentDocumentsSticky);
 });
 
 // 清理事件监听器
 onUnmounted(() => {
+  cancelRecentDocumentsFrame();
   window.removeEventListener('refresh-data', handleRefreshData);
   window.removeEventListener('refresh-categories', handleDirsChanged);
+  window.removeEventListener('resize', updateRecentDocumentsSticky);
 });
 
 // 监听路由变化，清除编辑状态
@@ -608,18 +808,6 @@ watch(
     @apply flex-1 flex flex-col overflow-hidden min-w-0;
   }
 
-  .category-page__browse {
-    @apply flex-1 min-h-0 overflow-y-auto;
-
-    &--results {
-      @apply flex flex-col overflow-hidden;
-    }
-  }
-
-  .category-page__list {
-    @apply px-2 pt-1;
-  }
-
   .content-page {
     @apply h-full overflow-hidden min-w-0;
 
@@ -629,7 +817,19 @@ watch(
   }
 }
 
-.recent-documents {
-  @apply shrink-0;
+.recent-documents__summary--stuck {
+  background-color: transparent;
+
+  &::before {
+    @apply pointer-events-none absolute inset-x-0 bottom-0 -top-5 -z-10 content-[''];
+
+    background-color: color-mix(
+      in srgb,
+      var(--workspace-nav-bg) 48%,
+      transparent
+    );
+    backdrop-filter: blur(16px) saturate(1.15);
+    mask-image: linear-gradient(to bottom, transparent, #000 20px);
+  }
 }
 </style>

@@ -1,17 +1,41 @@
 <template>
   <button
-    class="category-sync-status"
-    :class="[
-      `category-sync-status--${syncState}`,
-      { 'category-sync-status--clickable': canOpenGitSettings }
-    ]"
     type="button"
+    class="category-sync-status ui-action mr-1 h-ui-control-sm text-ui-caption font-medium disabled:opacity-100 max-sm:px-1"
+    :disabled="!canOpenGitSettings"
     :title="statusTitle"
+    :aria-label="statusTitle"
+    @mousedown.stop
     @click="handleStatusClick"
   >
-    <span class="category-sync-status__dot"></span>
-    <span class="category-sync-status__label">{{ statusLabel }}</span>
-    <span class="category-sync-status__badge">{{ statusBadge }}</span>
+    <CloudUpload
+      v-if="syncState === 'has_changes'"
+      class="size-4 text-[var(--el-color-warning)]"
+      aria-hidden="true"
+    />
+    <RefreshCw
+      v-else-if="syncState === 'syncing'"
+      class="size-4 text-primary motion-safe:animate-spin"
+      aria-hidden="true"
+    />
+    <CloudAlert
+      v-else-if="syncState === 'error'"
+      class="size-4 text-[var(--el-color-danger)]"
+      aria-hidden="true"
+    />
+    <CloudCheck
+      v-else-if="syncState === 'synced'"
+      class="size-4 text-ui-muted"
+      aria-hidden="true"
+    />
+    <HardDrive v-else class="size-4 text-ui-muted" aria-hidden="true" />
+    <span v-if="!compact">{{ statusLabel }}</span>
+    <span
+      v-if="syncState === 'has_changes'"
+      class="min-w-[18px] rounded-full bg-[var(--el-color-warning-light-8)] px-1 text-center font-semibold tabular-nums text-ui-heading"
+    >
+      {{ pendingFilesCount }}
+    </span>
   </button>
 </template>
 
@@ -25,10 +49,17 @@ import { openConfigSettings } from '@/utils/config-navigation';
 import modal from '@/utils/modal';
 import { useI18n } from 'vue-i18n';
 import type { GitSettings } from '@/types/models';
+import CloudAlert from '~icons/lucide/cloud-alert';
+import CloudCheck from '~icons/lucide/cloud-check';
+import CloudUpload from '~icons/lucide/cloud-upload';
+import HardDrive from '~icons/lucide/hard-drive';
+import RefreshCw from '~icons/lucide/refresh-cw';
 
 defineOptions({
   name: 'CategorySyncStatus'
 });
+
+defineProps<{ compact: boolean }>();
 
 type GitSyncState =
   | 'idle'
@@ -73,20 +104,6 @@ const formattedLastSyncTime = computed(() => {
   if (diffDays < 7)
     return t('relativeTime.daysAgo', { count: diffDays }, diffDays);
   return syncTime.toLocaleDateString(locale.value);
-});
-
-const stateDescription = computed(() => {
-  if (!gitSettings.value?.enabled) return t('syncStatus.disabled');
-  if (pendingFilesCount.value > 0)
-    return t(
-      'syncStatus.pendingFiles',
-      { count: pendingFilesCount.value },
-      pendingFilesCount.value
-    );
-  if (syncState.value === 'syncing')
-    return t('settings.gitSync.status.syncing');
-  if (syncState.value === 'error') return t('syncStatus.error');
-  return formattedLastSyncTime.value || t('settings.gitSync.status.synced');
 });
 
 const isGitUnavailableError = (error: unknown): boolean => {
@@ -233,32 +250,28 @@ const canOpenGitSettings = computed(
 );
 
 const statusLabel = computed(() => {
-  if (!isGitPluginEnabled.value || !gitSettings.value?.enabled)
-    return t('syncStatus.local');
   if (syncState.value === 'syncing') return t('syncStatus.syncing');
   if (syncState.value === 'has_changes') return t('syncStatus.pending');
   if (syncState.value === 'error') return t('syncStatus.error');
-  return t('syncStatus.synced');
-});
-
-const statusBadge = computed(() => {
-  if (!isGitPluginEnabled.value || !gitSettings.value?.enabled)
-    return t('syncStatus.badges.local');
-  if (syncState.value === 'syncing') return t('syncStatus.badges.syncing');
-  if (syncState.value === 'has_changes') return String(pendingFilesCount.value);
-  if (syncState.value === 'error') return t('syncStatus.badges.error');
-  return t('syncStatus.badges.synced');
+  if (syncState.value === 'synced') return t('syncStatus.synced');
+  return t('syncStatus.local');
 });
 
 const statusTitle = computed(() => {
   if (!isGitPluginEnabled.value) return t('syncStatus.pluginDisabled');
-  if (!gitSettings.value?.enabled) return t('syncStatus.disabled');
-  if (canOpenGitSettings.value)
-    return t('syncStatus.openSettings', { status: stateDescription.value });
-  if (formattedLastSyncTime.value && syncState.value !== 'has_changes') {
+  if (syncState.value === 'disabled') return t('syncStatus.disabled');
+  if (canOpenGitSettings.value) {
+    const count = pendingFilesCount.value;
+    const status =
+      syncState.value === 'has_changes'
+        ? t('syncStatus.pendingFiles', { count }, count)
+        : statusLabel.value;
+    return t('syncStatus.openSettings', { status });
+  }
+  if (formattedLastSyncTime.value) {
     return t('syncStatus.lastSync', { time: formattedLastSyncTime.value });
   }
-  return stateDescription.value;
+  return statusLabel.value;
 });
 
 function handleStatusClick(): void {
@@ -285,100 +298,3 @@ onUnmounted(() => {
   cleanupGitStatusListener();
 });
 </script>
-
-<style scoped lang="scss">
-.category-sync-status {
-  @apply flex items-center w-full rounded-md border bg-panel text-left;
-
-  gap: 7px;
-  height: 32px;
-  padding: 0 8px;
-  color: var(--categories-info-text-color);
-  cursor: default;
-  border-color: rgba(var(--categories-border-color-rgb), 0.45);
-}
-
-.category-sync-status--clickable {
-  cursor: pointer;
-
-  &:hover {
-    background: var(--search-result-active);
-    border-color: var(--search-result-active-border);
-  }
-}
-
-.category-sync-status__dot {
-  flex-shrink: 0;
-  width: 7px;
-  height: 7px;
-  background: #94a3b8;
-  border-radius: 999px;
-}
-
-.category-sync-status__label {
-  @apply truncate;
-
-  flex: 1;
-  min-width: 0;
-  font-size: 11px;
-}
-
-.category-sync-status__badge {
-  flex-shrink: 0;
-  font-size: 10px;
-  font-weight: 800;
-  color: #16a34a;
-  letter-spacing: 0.02em;
-}
-
-.category-sync-status--synced,
-.category-sync-status--idle {
-  .category-sync-status__dot {
-    background: #22c55e;
-  }
-}
-
-.category-sync-status--syncing {
-  .category-sync-status__dot {
-    background: #3b82f6;
-    animation: pulse 1.2s ease-in-out infinite;
-  }
-
-  .category-sync-status__badge {
-    color: #2563eb;
-  }
-}
-
-.category-sync-status--has_changes {
-  .category-sync-status__dot {
-    background: #f59e0b;
-  }
-
-  .category-sync-status__badge {
-    color: #d97706;
-  }
-}
-
-.category-sync-status--error {
-  .category-sync-status__dot {
-    background: #ef4444;
-  }
-
-  .category-sync-status__badge {
-    color: #dc2626;
-  }
-}
-
-@keyframes pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-
-  50% {
-    opacity: 0.55;
-    transform: scale(1.25);
-  }
-}
-</style>
