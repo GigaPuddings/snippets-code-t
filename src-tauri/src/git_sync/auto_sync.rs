@@ -191,16 +191,9 @@ impl AutoSyncManager {
                         match current_pull_result {
                             Ok(result) => break Ok(result),
                             Err(e) => {
-                                let error_msg = e.to_string().to_lowercase();
-                                let is_network_error = error_msg.contains("unable to access")
-                                    || error_msg.contains("ssl")
-                                    || error_msg.contains("tls")
-                                    || error_msg.contains("timeout")
-                                    || error_msg.contains("connection")
-                                    || error_msg.contains("network")
-                                    || error_msg.contains("schannel");
-
-                                if is_network_error && retry_count < max_retries - 1 {
+                                if super::command_runner::is_network_error(&e)
+                                    && retry_count < max_retries - 1
+                                {
                                     retry_count += 1;
                                     let delay_secs = 2u64.pow(retry_count as u32); // 指数退避: 2s, 4s, 8s
                                     warn!(
@@ -466,14 +459,7 @@ impl AutoSyncManager {
                                 }
                             }
                             Err(e) => {
-                                let error_msg = e.to_string().to_lowercase();
-                                let is_network_error = error_msg.contains("unable to access")
-                                    || error_msg.contains("ssl")
-                                    || error_msg.contains("tls")
-                                    || error_msg.contains("timeout")
-                                    || error_msg.contains("connection")
-                                    || error_msg.contains("network")
-                                    || error_msg.contains("schannel");
+                                let error_msg = e.to_lowercase();
 
                                 let is_repo_not_found = error_msg.contains("repository not found")
                                     || error_msg.contains("remote repository not found")
@@ -516,7 +502,7 @@ impl AutoSyncManager {
                                             }
                                         }
                                     }
-                                } else if is_network_error {
+                                } else if super::command_runner::is_network_error(&e) {
                                     // 网络错误：静默失败，不发送通知
                                     error!(
                                     "❌ [AutoSync] 定期 Pull 失败（网络错误，已重试 {} 次）: {}",
