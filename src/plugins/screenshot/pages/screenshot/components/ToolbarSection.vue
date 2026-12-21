@@ -3,7 +3,7 @@
     <div
       class="toolbar-panel first-panel"
       role="toolbar"
-      :aria-label="t('screenshot.commands')"
+      :aria-label="m('screenshot.commands')"
     >
       <template v-if="draggableEdges">
         <span
@@ -102,7 +102,7 @@
         <button
           class="action-btn"
           :disabled="busy"
-          :title="t('screenshot.saveShortcut', { shortcut: modifier + '+S' })"
+          :title="m('screenshot.saveShortcut', { shortcut: modifier + '+S' })"
           @click="emit('save')"
         >
           <Download width="18" height="18" />
@@ -110,7 +110,7 @@
         <button
           class="action-btn"
           :disabled="busy"
-          :title="t('screenshot.copyShortcut')"
+          :title="m('screenshot.copyShortcut')"
           @click="emit('confirm')"
         >
           <Check width="18" height="18" />
@@ -292,7 +292,7 @@
             :aria-pressed="currentMosaicMode === mode"
             @click="emit('mosaic-mode-change', mode)"
           >
-            {{ t('screenshot.' + mode) }}
+            {{ m('screenshot.' + mode) }}
           </button>
         </div>
         <template v-if="showTranslateEngine">
@@ -304,16 +304,16 @@
                 :key="engine.value"
                 :value="engine.value"
               >
-                {{ engine.label }} · {{ t('screenshot.' + engine.location) }}
+                {{ engine.label }} · {{ m('screenshot.' + engine.location) }}
               </option>
             </select>
           </label>
           <label class="style-group">
-            <span class="style-label">{{ t('screenshot.target') }}</span>
+            <span class="style-label">{{ m('screenshot.target') }}</span>
             <select :value="targetPreference" @change="changeTarget">
               <option v-for="target in targets" :key="target" :value="target">
                 {{
-                  t('screenshot.' + (target === 'auto' ? 'autoTarget' : target))
+                  m('screenshot.' + (target === 'auto' ? 'autoTarget' : target))
                 }}
               </option>
             </select>
@@ -346,6 +346,7 @@ import GoOn from '~icons/lucide/redo-2';
 import DeleteFour from '~icons/lucide/trash-2';
 import Download from '~icons/lucide/download';
 import Check from '~icons/lucide/check';
+import { useI18n } from 'vue-i18n';
 import { captureMessages } from './messages';
 import type { ScreenshotTranslationTarget } from '../../../utils/translationLanguages';
 import Close from '~icons/lucide/x';
@@ -357,13 +358,8 @@ import ListNumbers from '~icons/lucide/list-ordered';
 
 const toolbarContainerRef = ref<HTMLElement | null>(null);
 
-import { useI18n } from 'vue-i18n';
-const { t } = useI18n({
-  useScope: 'local',
-  messages: captureMessages,
-  missingWarn: false,
-  fallbackWarn: false
-});
+const { t } = useI18n({ useScope: 'global' });
+const { t: m } = useI18n({ useScope: 'local', messages: captureMessages });
 const modifier = navigator.platform.toLowerCase().includes('mac')
   ? '⌘'
   : 'Ctrl';
@@ -426,50 +422,50 @@ const annotationTools = computed(() => [
     type: ToolType.Rectangle,
     icon: RectangleOne,
     title: t('screenshot.rectangle'),
-    hint: t('screenshot.squareHint')
+    hint: m('screenshot.squareHint')
   },
   {
     type: ToolType.Ellipse,
     icon: Round,
     title: t('screenshot.ellipse'),
-    hint: t('screenshot.circleHint')
+    hint: m('screenshot.circleHint')
   },
   {
     type: ToolType.Line,
     icon: Minus,
     title: t('screenshot.line'),
-    hint: t('screenshot.angleHint')
+    hint: m('screenshot.angleHint')
   },
   {
     type: ToolType.Arrow,
     icon: ArrowRightUp,
     title: t('screenshot.arrow'),
-    hint: t('screenshot.angleHint')
+    hint: m('screenshot.angleHint')
   },
   { type: ToolType.Pen, icon: Write, title: t('screenshot.pen') },
   {
     type: ToolType.Mosaic,
     icon: Mosaic,
     title: t('screenshot.mosaic'),
-    hint: t('screenshot.maskHint')
+    hint: m('screenshot.maskHint')
   },
   {
     type: ToolType.Text,
     icon: FontSize,
     title: t('screenshot.text'),
-    hint: t('screenshot.textHint')
+    hint: m('screenshot.textHint')
   },
   {
     type: ToolType.Marker,
     icon: ListNumbers,
     title: t('screenshot.marker'),
-    hint: t('screenshot.markerHint')
+    hint: m('screenshot.markerHint')
   },
   {
     type: ToolType.ColorPicker,
     icon: Platte,
     title: t('screenshot.colorPicker'),
-    hint: t('screenshot.pickerHint')
+    hint: m('screenshot.pickerHint')
   }
 ]);
 

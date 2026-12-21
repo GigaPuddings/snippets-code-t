@@ -168,7 +168,7 @@
     </ToolbarSection>
     <span class="sr-only" role="status">
       {{
-        translation?.isLoading ? m('screenshotTool.recognizingTranslation') : ''
+        translation?.isLoading ? t('screenshotTool.recognizingTranslation') : ''
       }}
     </span>
     <div
@@ -268,12 +268,8 @@ import { logger } from '@/utils/logger';
 // 组件引用
 const canvasRef = ref<HTMLCanvasElement>();
 const containerRef = ref<HTMLElement>();
-const { t: m } = useI18n({
-  useScope: 'local',
-  messages: captureMessages,
-  missingWarn: false,
-  fallbackWarn: false
-});
+const { t } = useI18n({ useScope: 'global' });
+const { t: m } = useI18n({ useScope: 'local', messages: captureMessages });
 const textInputRef = ref<HTMLTextAreaElement>();
 const editorRef = ref<HTMLElement>();
 const markerInputRef = ref<HTMLInputElement>();
@@ -297,7 +293,7 @@ const actionStatus = computed(() => {
   if (actionError.value) return actionError.value;
   const action = pendingAction.value;
   if (!action || action === 'copy') return '';
-  return m('screenshot.working', { action: m('screenshot.' + action) });
+  return m('screenshot.working', { action: t('screenshot.' + action) });
 });
 const translation = shallowRef<TranslationOverlay>();
 const translationFinished = computed(
@@ -359,7 +355,7 @@ const translationActionLabel = computed(() => {
         ? 'screenshot.showTranslation'
         : 'screenshot.showOriginal'
     );
-  return m('screenshot.translate');
+  return t('screenshot.translate');
 });
 let userChangedEngine = false;
 let blurTimer: ReturnType<typeof setTimeout> | undefined;
@@ -565,7 +561,7 @@ const runOutput = async (action: CaptureAction) => {
     isClosing
   )
     return;
-  const label = m('screenshot.' + action);
+  const label = t('screenshot.' + action);
   pendingAction.value = action;
   actionError.value = '';
   clearTimeout(blurTimer);
@@ -704,7 +700,7 @@ const handleColorPicked = async (color: ColorInfo, format: 'hex' | 'rgb') => {
     await navigator.clipboard.writeText(value);
     actionError.value = '';
   } catch (error) {
-    actionError.value = m('pin.copyFailed');
+    actionError.value = t('pin.copyFailed');
     throw error;
   }
 };
