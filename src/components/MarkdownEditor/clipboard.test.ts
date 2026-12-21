@@ -80,6 +80,20 @@ describe('rich clipboard conversion', () => {
     ).toBe(incomplete);
   });
 
+  it('preserves explicit inline color tags in Markdown clipboard text', () => {
+    const source = '<font style="color:rgb(15, 17, 21);">正文</font>';
+    expect(
+      markdownClipboardText({
+        getData: (type) =>
+          type === 'text/plain'
+            ? source
+            : type === 'text/html'
+              ? '<p>正文</p>'
+              : ''
+      })
+    ).toBe(source);
+  });
+
   it('prefers escaped Markdown tag examples over a simultaneous rich HTML flavor', () => {
     const text = [
       '**2.表单元素的内容操作**',

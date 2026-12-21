@@ -210,6 +210,26 @@ defineExpose({ getElement: () => host.value, renderContent });
   @include markdown.rendered;
 }
 
+// Imported notes often specify near-black ink even for ordinary body text.
+.md-rendered [data-md-color],
+.markdown-editor .cm-content [data-md-color] {
+  color: var(--md-inline-color, inherit);
+
+  &[data-md-background] {
+    background-color: var(--md-inline-background);
+  }
+
+  .dark & {
+    color: oklch(from var(--md-inline-color) max(l, 0.72) c h);
+
+    &[data-md-background] {
+      background-color: oklch(
+        from var(--md-inline-background) min(l, 0.32) c h
+      );
+    }
+  }
+}
+
 .markdown-preview {
   .md-reading-code-copy {
     @apply absolute right-2 top-2 z-10 flex items-center gap-1 rounded border px-2 text-xs;

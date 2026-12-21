@@ -28,6 +28,7 @@ import { shell } from '@codemirror/legacy-modes/mode/shell';
 import { go } from '@codemirror/legacy-modes/mode/go';
 import { standardSQL } from '@codemirror/legacy-modes/mode/sql';
 import { normalizeSnippetLanguage } from './fragmentLanguage';
+import { matchBoldColor } from './markdown-color';
 
 // Lezer's Rust grammar groups method names and ordinary field names together.
 const rustMethodName = tags.function(
@@ -113,11 +114,32 @@ const wikilinks: MarkdownConfig = {
   ]
 };
 
-// Lezer applies CommonMark's punctuation boundary rule to emphasis. In prose
-// such as 前**（文本）**后 it leaves the whole span literal, while the note's HTML
-// renderer already supports this syntax. Keep live preview in sync.
-const fullwidthParenthesisStrong: MarkdownConfig = {
+// Keep punctuation-adjacent emphasis in sync with the reading renderer.
+const inlineStrong: MarkdownConfig = {
   parseInline: [
+    {
+      name: 'ColoredStrong',
+      before: 'Escape',
+      parse(cx, next, pos): number {
+        if (next !== 42 && next !== 92) return -1;
+        const run = matchBoldColor(cx.text, pos - cx.offset);
+        if (!run) return -1;
+        const end = pos + run.raw.length;
+        const open = pos + run.marker.length;
+        const text = open + run.open.length;
+        const close = text + run.text.length;
+        const last = end - run.marker.length;
+        return cx.addElement(
+          cx.elt('StrongEmphasis', pos, end, [
+            cx.elt('EmphasisMark', pos, open),
+            cx.elt('HTMLTag', open, text),
+            ...cx.parser.parseInline(run.text, text),
+            cx.elt('HTMLTag', close, last),
+            cx.elt('EmphasisMark', last, end)
+          ])
+        );
+      }
+    },
     {
       name: 'FullwidthParenthesisStrong',
       before: 'Emphasis',
@@ -149,7 +171,7 @@ const fullwidthParenthesisStrong: MarkdownConfig = {
 export function markdownLanguageSupport(): LanguageSupport {
   return markdown({
     base: markdownLanguage,
-    extensions: [wikilinks, fullwidthParenthesisStrong],
+    extensions: [wikilinks, inlineStrong],
     addKeymap: false,
     codeLanguages: getCodeLanguage
   });

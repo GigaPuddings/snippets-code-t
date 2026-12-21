@@ -2,6 +2,12 @@ import TurndownService from 'turndown';
 import { marked, Marked, type MarkedExtension, type Token } from 'marked';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { sanitizeHtml, sanitizeNoteHtml } from '@/utils/html-sanitize';
+import {
+  markdownColorTag,
+  matchBoldColor,
+  matchColoredCode,
+  type MarkdownColors
+} from './markdown-color';
 import { networkImageUrl } from './url';
 import { splitWikiLink } from './wikilink-titles';
 
@@ -226,13 +232,14 @@ function tableAlignmentSeparator(value: unknown): string {
 }
 
 function normalizeLooseInlineMarkdown(value: string): string {
+  // 只收拢行内空白。相邻段落可能分别以加粗标记结束和开头，不能吞掉换行。
   const normalized = value
-    .replace(/\*\*\s+([^*\n][^*\n]*?)\s*\*\*/g, '**$1**')
-    .replace(/__\s+([^_\n][^_\n]*?)\s*__/g, '__$1__')
+    .replace(/\*\*[^\S\n]+([^*\n][^*\n]*?)[^\S\n]*\*\*/g, '**$1**')
+    .replace(/__[^\S\n]+([^_\n][^_\n]*?)[^\S\n]*__/g, '__$1__')
     // 本地模型常将“**标签:**”写成“**标签: **”。结尾分隔符前的空格会
     // 让 CommonMark 将整段当作普通文本，因此在进入解析器前收敛该写法。
-    .replace(/\*\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\s+\*\*/g, '**$1**')
-    .replace(/__([^\s_\n](?:[^_\n]*?[^\s_\n])?)\s+__/g, '__$1__');
+    .replace(/\*\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)[^\S\n]+\*\*/g, '**$1**')
+    .replace(/__([^\s_\n](?:[^_\n]*?[^\s_\n])?)[^\S\n]+__/g, '__$1__');
 
   return normalized;
 }
@@ -244,7 +251,7 @@ function normalizeLooseInlineMarkdown(value: string): string {
 // 从而满足右侧重边距条件。零宽空格在 marked 解析后会被移除。
 function fixPunctuationBeforeStrong(markdown: string): string {
   return markdown
-    .replace(/([\p{P}])\*\*(?=[^\s\p{P}])/gu, '$1\u200B**')
+    .replace(/((?!\*)\p{P})\*\*(?=[^\s\p{P}])/gu, '$1\u200B**')
     .replace(/([\p{P}])__(?=[^\s\p{P}])/gu, '$1\u200B__');
 }
 
@@ -352,7 +359,13 @@ export function shouldPreferMarkdownClipboardText(
 
   let hasSourceFormatting = false;
   marked.walkTokens(tokens, (token) => {
-    if (token.type === 'heading' || token.type === 'strong') {
+    if (
+      token.type === 'heading' ||
+      token.type === 'strong' ||
+      (token.type === 'html' &&
+        !token.block &&
+        markdownColorTag(token.text)?.color)
+    ) {
       hasSourceFormatting = true;
     }
   });
@@ -638,6 +651,13 @@ function renderRemoteImage(src: string, text: string, title?: string | null) {
   return `<img src="${escapeAttribute(src)}" alt="${escapeAttribute(text)}"${titleAttr}>`;
 }
 
+function colorAttributes({ color, background }: MarkdownColors): string {
+  const ink = `data-md-color="${escapeAttribute(color)}"`;
+  return background
+    ? `${ink} data-md-background="${escapeAttribute(background)}"`
+    : ink;
+}
+
 // Notes render navigable wiki links. General previews and HTML conversion keep
 // the literal syntax, so they use a separate parser.
 const noteMarkdownParser = new Marked(
@@ -650,6 +670,17 @@ const noteMarkdownParser = new Marked(
   },
   {
     renderer: {
+      html(token): string | false {
+        if (token.block) return false;
+        const tag = markdownColorTag(token.text);
+        if (!tag?.color) return false;
+        return `<${tag.name} ${colorAttributes(tag)}>`;
+      },
+      codespan(token): string | false {
+        const run = matchColoredCode(token.text);
+        if (!run) return false;
+        return `<code ${colorAttributes(run)}>${escapeHtml(run.text)}</code>`;
+      },
       link(token) {
         const src = networkImageUrl(token.href, true);
         if (!src || token.tokens.some((child) => child.type === 'image'))
@@ -662,6 +693,24 @@ const noteMarkdownParser = new Marked(
       }
     },
     extensions: [
+      {
+        name: 'coloredStrong',
+        level: 'inline',
+        tokenizer(src) {
+          const run = matchBoldColor(src);
+          if (!run) return;
+          const text =
+            run.open.slice(run.slash.length) +
+            run.text +
+            run.close.slice(run.slash.length);
+          return {
+            type: 'strong',
+            raw: run.raw,
+            text,
+            tokens: this.lexer.inlineTokens(text)
+          };
+        }
+      },
       {
         ...wikilinkExtension,
         renderer(token) {
@@ -1085,7 +1134,9 @@ export function renderNoteMarkdown(
       resolvePreviewImageUrls(html, workspaceRoot, absolutePath)
     );
   }
-  return html.includes('<img') ? sanitizeNoteHtml(html) : html;
+  return html.includes('<img') || html.includes('data-md-color')
+    ? sanitizeNoteHtml(html)
+    : html;
 }
 
 // HTML 转 Markdown

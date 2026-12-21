@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify';
+import { isMarkdownColor } from './markdown-color';
 import { networkImageUrl } from './url';
 
 const sanitizerConfig = {
@@ -46,6 +47,18 @@ export function sanitizeNoteHtml(html: string): string {
     ...sanitizerConfig,
     RETURN_DOM: true
   }) as HTMLElement;
+  // Keep the global style ban. Restore only a validated text color after the
+  // last sanitization pass, including notes with resolved attachment URLs.
+  for (const element of body.querySelectorAll<HTMLElement>(
+    'font[data-md-color], span[data-md-color], code[data-md-color]'
+  )) {
+    const color = element.dataset.mdColor;
+    if (isMarkdownColor(color))
+      element.style.setProperty('--md-inline-color', color);
+    const background = element.dataset.mdBackground;
+    if (isMarkdownColor(background))
+      element.style.setProperty('--md-inline-background', background);
+  }
   // Set the policy after sanitizing and before the preview can load any image.
   // Some CDNs reject requests that identify the desktop app as the referrer.
   for (const image of body.querySelectorAll('img[src]')) {

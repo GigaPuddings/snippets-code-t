@@ -18,7 +18,7 @@ import {
   wrapSelection,
   trailingCodeParagraph
 } from './document';
-import { livePreview, previewTargets } from './preview';
+import { livePreview, previewTargets, setPreviewFocus } from './preview';
 import { wikiLinkAtCursor } from './wikiLinkCompletion';
 import {
   indexWikiLinkTitles,
@@ -94,7 +94,108 @@ function previewMarkers(content: string) {
   return markers;
 }
 
+function inlineColors(state: ReturnType<typeof createDocumentState>): {
+  colors: [string, string][];
+  hidden: string[];
+} {
+  const colors: [string, string][] = [];
+  const hidden: string[] = [];
+  for (const decorations of state.facet(EditorView.decorations)) {
+    if (typeof decorations === 'function') continue;
+    decorations.between(0, state.doc.length, (from, to, decoration) => {
+      const text = state.sliceDoc(from, to);
+      const color = decoration.spec.attributes?.['data-md-color'];
+      if (color) colors.push([text, color]);
+      if (decoration.point && text.startsWith('<')) hidden.push(text);
+    });
+  }
+  return { colors, hidden };
+}
+
 describe('Markdown source document', () => {
+  it.each(['**', '****', '\\*\\*', '\\*\\*\\*\\*'])(
+    'renders colored bold text against adjacent prose with %s delimiters',
+    (marker) => {
+      const slash = marker.startsWith('\\') ? '\\' : '';
+      const text =
+        marker.length === 2
+          ? '链式操作'
+          : '方法的参数  与  内部调用方法的参数相同';
+      const wrapped = `${marker}${slash}<font style="color:#DF2A3F;">${text}${slash}</font>${marker}`;
+      const source = `并且${wrapped}时）`;
+      const state = createDocumentState(source, [livePreview(options)]);
+      const strong = ancestorAt(
+        state,
+        ['StrongEmphasis'],
+        source.indexOf(text) + 1
+      );
+      expect(strong && state.sliceDoc(strong.from, strong.to)).toBe(wrapped);
+      expect(inlineColors(state).colors).toEqual([[text, '#DF2A3F']]);
+      expect(state.sliceDoc()).toBe(source);
+    }
+  );
+
+  it('hides a complete styled wrapper in inline code but not ordinary HTML examples', () => {
+    const tag =
+      '<font style="color:rgb(15, 17, 21);background-color:rgb(235, 238, 242);">';
+    const source =
+      '当你输入 `' +
+      tag +
+      'www.baidu.com</font>` 时，`<font color="red">代码</font>`';
+    const state = createDocumentState(source, [livePreview(options)]);
+    expect(inlineColors(state).hidden).toEqual([tag, '</font>']);
+    expect(state.sliceDoc()).toBe(source);
+  });
+
+  it('previews adjacent colors in bold lists and reveals the source while editing', () => {
+    const dark = '<font style="color:rgb(15, 17, 21);">';
+    const red = '<font style="color:#DF2A3F;">';
+    const source = `- **${dark}面向对象</font>**${dark}：</font>${red}实例</font>\n\n下一段`;
+    const state = createDocumentState(source, [livePreview(options)]);
+    const preview = inlineColors(state);
+    expect(preview.hidden).toEqual([
+      dark,
+      '</font>',
+      dark,
+      '</font>',
+      red,
+      '</font>'
+    ]);
+    expect(preview.colors).toEqual([
+      ['面向对象', 'rgb(15, 17, 21)'],
+      ['：', 'rgb(15, 17, 21)'],
+      ['实例', '#DF2A3F']
+    ]);
+    const editing = state.update({
+      selection: { anchor: source.indexOf('实例') },
+      effects: setPreviewFocus.of(true)
+    }).state;
+    expect(inlineColors(editing).hidden).toEqual([]);
+    const moved = editing.update({
+      selection: { anchor: source.length }
+    }).state;
+    expect(inlineColors(moved)).toEqual(preview);
+    expect(moved.sliceDoc()).toBe(source);
+  });
+
+  it('keeps nested colors local and leaves code and unmatched tags visible', () => {
+    const source = [
+      "<font color='#333'>正文<span style='color: red'>**重点**</span>\n续行</font>",
+      '`<font color="red">示例</font>`',
+      '```html\n<font color="red">代码</font>\n```',
+      '<font color="blue">未闭合',
+      '新段落</font>'
+    ].join('\n\n');
+    const { hidden, colors } = inlineColors(
+      createDocumentState(source, [livePreview(options)])
+    );
+    expect(hidden).toHaveLength(4);
+    expect(colors).toEqual([
+      ["正文<span style='color: red'>**重点**</span>\n续行", '#333'],
+      ['**重点**', 'red']
+    ]);
+  });
+
   it('previews remote image links without duplicating nested images or treating ordinary links as images', () => {
     const sources = [
       '[图](https://example.org/a.png?x=1)',

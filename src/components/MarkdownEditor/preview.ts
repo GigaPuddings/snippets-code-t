@@ -16,6 +16,11 @@ import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import { isNetworkImageLink } from '@/utils/url';
 import { renderNoteMarkdown } from '@/utils/markdown';
+import {
+  markdownColorTag,
+  matchColoredCode,
+  type MarkdownColors
+} from '@/utils/markdown-color';
 import { configurePreviewImage } from '@/components/MarkdownPreview/rendering';
 import { TableWidget, tableSearchHighlights } from './table';
 import { trailingCodeParagraph } from './document';
@@ -410,6 +415,21 @@ function listGutter(layout?: OrderedListLayout): string {
     : minimum;
 }
 
+function colorAttributes({
+  color,
+  background
+}: MarkdownColors): Record<string, string> {
+  const attributes: Record<string, string> = {
+    'data-md-color': color,
+    style: `--md-inline-color:${color}`
+  };
+  if (background) {
+    attributes['data-md-background'] = background;
+    attributes.style += `;--md-inline-background:${background}`;
+  }
+  return attributes;
+}
+
 export function livePreview(options: PreviewOptions): Extension {
   const sourceKinds = new Set([
     'HTMLBlock',
@@ -429,6 +449,9 @@ export function livePreview(options: PreviewOptions): Extension {
     const quoteLines = new Set<number>();
     const listLines = new Set<number>();
     const orderedLists = new Map<number, OrderedListLayout>();
+    const colorTags: Array<
+      MarkdownColors & { name: string; from: number; to: number }
+    > = [];
     const activeQuotes: Array<{ from: number; to: number; line: number }> = [];
     const hide = (from: number, to: number) => {
       if (to > from) ranges.push(Decoration.replace({}).range(from, to));
@@ -449,6 +472,8 @@ export function livePreview(options: PreviewOptions): Extension {
         const source = sourceKinds.has(name)
           ? state.doc.sliceString(from, to)
           : '';
+        // Tags may enclose emphasis and soft breaks, but never another block.
+        if (colorTags.length && node.type.is('LeafBlock')) colorTags.length = 0;
         if (name === 'OrderedList') {
           orderedLists.set(from, orderedListLayout(state, node));
         }
@@ -481,6 +506,29 @@ export function livePreview(options: PreviewOptions): Extension {
               )
             );
           }
+          return false;
+        }
+        if (name === 'HTMLTag') {
+          const tag = markdownColorTag(source);
+          if (!tag) return;
+          if (!tag.closing) {
+            colorTags.push({ ...tag, from, to });
+            return false;
+          }
+          const open = colorTags.at(-1);
+          if (open?.name !== tag.name) return false;
+          colorTags.pop();
+          if (!open.color) return false;
+          if (!sourceRangeIsActive(state, open.from, to)) {
+            hide(open.from, open.to);
+            hide(from, to);
+          }
+          if (open.to < from)
+            ranges.push(
+              Decoration.mark({
+                attributes: colorAttributes(open)
+              }).range(open.to, from)
+            );
           return false;
         }
         if (/^(ATX|Setext)Heading[1-6]$/.test(name)) {
@@ -544,8 +592,23 @@ export function livePreview(options: PreviewOptions): Extension {
           InlineCode: 'md-inline-code'
         };
         if (inlineClass[name]) {
+          let attributes: Record<string, string> | undefined;
+          if (name === 'InlineCode' && !active) {
+            const [first, last] = node.getChildren('CodeMark');
+            const run =
+              last &&
+              matchColoredCode(state.doc.sliceString(first.to, last.from));
+            if (run) {
+              hide(first.to, first.to + run.open.length);
+              hide(last.from - run.close.length, last.from);
+              attributes = colorAttributes(run);
+            }
+          }
           ranges.push(
-            Decoration.mark({ class: inlineClass[name] }).range(from, to)
+            Decoration.mark({ class: inlineClass[name], attributes }).range(
+              from,
+              to
+            )
           );
           if (!active)
             for (const mark of childMarks(node, [
